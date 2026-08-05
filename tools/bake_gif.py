@@ -34,7 +34,7 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SRC = HERE.parent / "references" / "meme_gifs"
+SRC = HERE.parent / "references" / "ALL_gifs"   # the real dir; meme_gifs is now a symlink to it
 OUT_DEFAULT = HERE.parent / "build" / "gifs"
 
 SIZE = 240

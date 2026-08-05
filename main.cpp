@@ -5114,8 +5114,10 @@ void loop() {
     onAnimEnter(currentAnimId);      // and anything the button task queues during it must survive
     lastInteractionTime = millis();
     gLastCycle = millis();           // a manual pick gets its full cycleSec window before the auto-cycler moves on
-    gResumePending = currentAnimId;  // deliberate pick -> persist it, once it settles
-    gResumeAt = lastInteractionTime + RESUME_SAVE_MS;
+    if (isPlayableId(currentAnimId)) {   // debug ids (42..44, via serial anim) are rejected by
+      gResumePending = currentAnimId;    // resolveStartupId at boot anyway -- don't spend an NVS
+      gResumeAt = lastInteractionTime + RESUME_SAVE_MS;   // write on a value that can never be used
+    }
   }
   if (gResumePending != 0xFF && (int32_t)(millis() - gResumeAt) >= 0) resumeFlush();
   // Audio modes run uncapped (frame == flush) EXCEPT a toy audio mode drawn down after 3s of
