@@ -3143,12 +3143,12 @@ static void renderNfoCrawl(uint32_t now) {
       uint8_t frac = (uint8_t)mipYQ8;
       const uint8_t* line0 = gNfoGrid[my0 / VGA_MIP_H];
       const uint8_t* line1 = gNfoGrid[my1 / VGA_MIP_H];
-      int gy0 = (my0 % VGA_MIP_H) * 2;
-      int gy1 = (my1 % VGA_MIP_H) * 2;
+      int gy0 = my0 % VGA_MIP_H;
+      int gy1 = my1 % VGA_MIP_H;
       for (int ci = 0; ci < NFO_COLS; ci++) {
         uint8_t c0 = line0[ci], c1 = line1[ci];
-        rowBits[ci] = c0 >= VGA_FONT_FIRST ? VGA_FONT_MIP[c0 - VGA_FONT_FIRST][gy0 >> 1] : 0;
-        rowMip1[ci] = c1 >= VGA_FONT_FIRST ? VGA_FONT_MIP[c1 - VGA_FONT_FIRST][gy1 >> 1] : 0;
+        rowBits[ci] = c0 >= VGA_FONT_FIRST ? VGA_FONT_MIP[c0 - VGA_FONT_FIRST][gy0] : 0;
+        rowMip1[ci] = c1 >= VGA_FONT_FIRST ? VGA_FONT_MIP[c1 - VGA_FONT_FIRST][gy1] : 0;
       }
       for (int x = x0; x < x1; x++, srcQ16 += r.invColQ16) {
         int ci = srcQ16 >> 16;

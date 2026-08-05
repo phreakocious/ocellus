@@ -39,7 +39,7 @@ MANIFEST="$(mktemp)"; trap 'rm -f "$MANIFEST"' EXIT
 sed "s/\"version\": *\"[^\"]*\"/\"version\": \"$VER\"/" manifest.json > "$MANIFEST"
 
 scp index.html jelly.js ocellus.bin "$REMOTE"
-scp -r esp-web-tools "$REMOTE"    # vendored esp-web-tools chunks (see index.html); content-hashed, so a merge is safe
+rsync -a --delete esp-web-tools "$REMOTE"  # vendored chunks (see index.html); --delete prunes superseded content-hashed files
 scp "$MANIFEST" "${REMOTE}manifest.json"                          # stamped, not the repo template
 scp ../config.html "nullphase.net:nullphase/oc/index.html"        # config page = /oc/'s index
 echo "Published $VER -> https://nullphase.net/oc/flash/ (+ config page at /oc/)"
