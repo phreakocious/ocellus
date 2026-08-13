@@ -2424,6 +2424,18 @@ static void geMouth(int cx, int cy, float s, int kind) {
   }
 }
 
+// Wrap a millis()-derived angle into [0, 2*pi) before it reaches libm. Newlib's sinf/cosf leave
+// their fast reduction path once |arg| passes 2^7*pi/2 (~201.06) and cost ~2.4x from then on --
+// PERMANENTLY, because these arguments only grow. Measured on the ship board: Wireframe Globe
+// renders 4.7ms from cold and 11.7ms forever after ~6.4 minutes of uptime. Garden Eels crosses in
+// well under a minute (its fastest term, T*3, is now*4.05e-3), so a unit in the field has effectively
+// never run this mode at its real speed.
+// Wrap the PRODUCT at each site, not the shared time base: T is multiplied by non-integer factors
+// (0.3, 1.2, 2.5...), and wrapping T itself would shift each of those phases by a different amount
+// every time it rolled -- a visible jump. Wrapping the finished argument is exact, since sin is
+// 2*pi-periodic and fmodf is exact.
+static inline float wrapAngle(float a) { return fmodf(a, 6.28318531f); }
+
 static void renderGardenEels(uint32_t now) {
   uint32_t st = now * 9 / 20;                    // the lab runs EVERY effect on scaled time (TS=0.45 in led-matrix-lab.html)
   if (!geSeeded) geSeedAll(st);
@@ -2441,7 +2453,7 @@ static void renderGardenEels(uint32_t now) {
 
   // god rays: 3 translucent trapezoids down to the sand
   const uint16_t rayC = geC565(191, 239, 255);
-  for (int i = 0; i < 3; i++) { float sx = 240 * (0.25f + i * 0.25f) + sinf(T * 0.3f + i) * 10;
+  for (int i = 0; i < 3; i++) { float sx = 240 * (0.25f + i * 0.25f) + sinf(wrapAngle(T * 0.3f) + i) * 10;
     for (int y = 0; y < (int)GE_SAND; y += 2) {          // every other row: alpha .05 reads the same, half the cost
       float f = y / GE_SAND; int xl = (int)(sx - 6 + f * 22), xr = (int)(sx + 6 + f * 20);
       for (int x = xl; x <= xr; x++) geBlendPx(fb, x, y, rayC, 2); } }
@@ -2450,7 +2462,7 @@ static void renderGardenEels(uint32_t now) {
   const uint16_t kelpC = geC565(20, 102, 81);    // rgba(30,120,70,.6) pre-blended vs mid-water
   for (GeKelp& k : geKelpA) { int px = (int)k.x, py = (int)GE_SAND;
     for (int s = 1; s <= 10; s++) { float f = s / 10.0f;
-      int yy = (int)(GE_SAND - f * k.h), xx = (int)(k.x + sinf(T * 1.2f + f * 3 + k.ph) * f * 12);
+      int yy = (int)(GE_SAND - f * k.h), xx = (int)(k.x + sinf(wrapAngle(T * 1.2f) + f * 3 + k.ph) * f * 12);
       geLine3(px, py, xx, yy, kelpC); px = xx; py = yy; } }
 
   // fish shadows drifting by in the far background
@@ -2462,7 +2474,7 @@ static void renderGardenEels(uint32_t now) {
     geShadNext = st + 5000 + (uint32_t)(geRnd() * 7000); }
   const uint16_t shadC = geC565(14, 74, 94);     // rgba(18,48,62,.55) pre-blended vs water
   for (GeShad& s : geShadA) { if (!s.live) continue;
-    s.x += s.dir * s.sp; s.y += sinf(T * 3 + s.ph) * 0.3f;
+    s.x += s.dir * s.sp; s.y += sinf(wrapAngle(T * 3) + s.ph) * 0.3f;
     if ((s.dir > 0 && s.x > 285) || (s.dir < 0 && s.x < -45)) { s.live = false; continue; }
     int x = (int)s.x, y = (int)s.y, sz = (int)s.sz, d = s.dir;
     canvas->fillEllipse(x, y, sz, (int)(s.sz * 0.45f), shadC);
@@ -2470,32 +2482,32 @@ static void renderGardenEels(uint32_t now) {
                          x - d * (int)(s.sz * 1.5f), y + (int)(s.sz * 0.45f), shadC); }
 
   // jellyfish: blended glow + dome, pre-blended tentacles
-  for (GeJelly& j : geJellyA) { j.x += j.sp; j.y += sinf(T * 0.6f + j.ph) * 0.3f;
+  for (GeJelly& j : geJellyA) { j.x += j.sp; j.y += sinf(wrapAngle(T * 0.6f) + j.ph) * 0.3f;
     if (j.x < -30) j.x = 270; else if (j.x > 270) j.x = -30;
-    const float rw = 12.0f, rh = 10.8f; float pulse = 0.5f + 0.5f * sinf(T * 2 + j.ph);
+    const float rw = 12.0f, rh = 10.8f; float pulse = 0.5f + 0.5f * sinf(wrapAngle(T * 2) + j.ph);
     uint16_t rc = activePaletteLUT[(uint8_t)(j.hue + 40)];
-    if (j.glow) { float gl = 0.4f + 0.6f * (0.5f + 0.5f * sinf(T * 2.5f + j.gph));
+    if (j.glow) { float gl = 0.4f + 0.6f * (0.5f + 0.5f * sinf(wrapAngle(T * 2.5f) + j.gph));
       geBlendEllipse(fb, j.x, j.y, rw * 2.4f, rh * 2.4f, rc, (uint8_t)(1 + gl * 1.5f), false);
       geBlendEllipse(fb, j.x, j.y - rh * 0.3f, rw * 1.1f, rh * 1.1f, geC565(210,255,240), (uint8_t)(1 + gl * 2), false); }
     uint16_t cc = geBlend(rc, 0xFFFF, 8);        // the lab's (c+255)/2 lighten
     geBlendEllipse(fb, j.x, j.y, rw * (0.9f + pulse * 0.2f), rh, cc, 3, true);
     uint16_t tc = geBlend(geRow[j.y < 0 ? 0 : (j.y > 239 ? 239 : (int)j.y)], cc, 4);
     for (int a = 0; a < 5; a++) { float ox = j.x - rw + a * rw * 0.5f, px = ox, py = j.y;
-      for (int s2 = 1; s2 <= 6; s2++) { float nx = ox + sinf(T * 1.5f + s2 + a) * 3, ny = j.y + s2 * rh * 0.7f;
+      for (int s2 = 1; s2 <= 6; s2++) { float nx = ox + sinf(wrapAngle(T * 1.5f) + s2 + a) * 3, ny = j.y + s2 * rh * 0.7f;
         canvas->drawLine((int)px, (int)py, (int)nx, (int)ny, tc); px = nx; py = ny; } } }
 
   // the eels
   const uint16_t oc = geC565(26, 26, 26);
   for (GeEel& e : geEels) {
     const GeVar& v = GE_VAR[e.col & 3];
-    float ext = 0.55f + 0.5f * sinf(T * e.extSp + e.extPh); if (ext < 0.28f) ext = 0.28f; if (ext > 0.82f) ext = 0.82f;
+    float ext = 0.55f + 0.5f * sinf(wrapAngle(T * e.extSp) + e.extPh); if (ext < 0.28f) ext = 0.28f; if (ext > 0.82f) ext = 0.82f;
     const int N = 14; float H = e.h * ext;
-    float waviness = 0.3f + 0.7f * (0.5f + 0.5f * sinf(T * 0.35f + e.wph));
+    float waviness = 0.3f + 0.7f * (0.5f + 0.5f * sinf(wrapAngle(T * 0.35f) + e.wph));
     float ptx[N + 1], pty[N + 1];
     for (int s = 0; s <= N; s++) { float f = (float)s / N;
       pty[s] = GE_SAND - f * H + (1 - f) * 12.0f;   // base buried below the sand line
-      ptx[s] = e.x + e.bend * f * f * 19.2f + sinf(T * 0.9f + e.ph) * f * 7.2f
-             + sinf(f * e.waveK - T * e.waveSp + e.ph) * f * 240.0f * e.waveAmp * waviness; }
+      ptx[s] = e.x + e.bend * f * f * 19.2f + sinf(wrapAngle(T * 0.9f) + e.ph) * f * 7.2f
+             + sinf(f * e.waveK - wrapAngle(T * e.waveSp) + e.ph) * f * 240.0f * e.waveAmp * waviness; }
     const float w0 = 8.88f;                        // res*0.037
     auto W = [&](int s) { return w0 * (1.0f - ((float)s / N) * 0.08f); };
     float topW = W(N); float headR = topW;
@@ -2543,7 +2555,11 @@ static void renderGardenEels(uint32_t now) {
 
   // sand over the eel bases, then speckles
   const uint16_t sandC = geC565(200, 180, 138), spkC = geC565(180, 160, 119);
-  for (int x = 0; x < 240; x++) { int top = (int)(GE_SAND + sinf(x * 0.05f) * 2.4f);
+  // The sand line depends only on x (GE_SAND is constexpr), so this was 240 sinf a frame to redraw
+  // the same profile forever -- renderRosewindow's bug in miniature. Bake it once.
+  static uint8_t sandTop[240]; static bool sandInit = false;
+  if (!sandInit) { for (int x = 0; x < 240; x++) sandTop[x] = (uint8_t)(int)(GE_SAND + sinf(x * 0.05f) * 2.4f); sandInit = true; }
+  for (int x = 0; x < 240; x++) { int top = sandTop[x];
     canvas->drawFastVLine(x, top, 240 - top, sandC); }
   for (int i = 0; i < 30; i++) { int sx2 = (i * 53) % 240, sy2 = (int)GE_SAND + ((i * 29) % (240 - (int)GE_SAND));
     canvas->fillRect(sx2, sy2, 2, 2, spkC); }
@@ -2573,13 +2589,13 @@ static void renderGardenEels(uint32_t now) {
     bool moving = dist > 3.6f;
     if (moving) { c.x += dx / dist * c.sp; c.y += dy / dist * c.sp; c.face = c.back ? -(dx >= 0 ? 1 : -1) : (dx >= 0 ? 1 : -1); }
     else if (c.nextTurn > st + 120) c.nextTurn = st + 120;
-    int cx = (int)c.x, cy = (int)(c.y + (moving ? sinf(st * 0.03f + c.ph) * 0.96f : 0));
+    int cx = (int)c.x, cy = (int)(c.y + (moving ? sinf(wrapAngle(st * 0.03f) + c.ph) * 0.96f : 0));
     geHome(cx, (int)(cy - S * 0.38f), S * 1.2f, 1, c.home);   // fixed orientation: the home rides the back, does not flip when the crab reverses (was c.face -> asymmetric homes snapped side to side)
     const uint16_t legC = geC565(207, 90, 36), bodyC = geC565(242, 116, 58);
-    for (int l = -2; l <= 2; l++) { float lp = moving ? sinf(st * 0.05f + l + c.ph) * S * 0.08f : 0;
+    for (int l = -2; l <= 2; l++) { float lp = moving ? sinf(wrapAngle(st * 0.05f) + l + c.ph) * S * 0.08f : 0;
       canvas->drawLine(cx + (int)(l * S * 0.13f), cy + (int)(S * 0.3f), cx + (int)(l * S * 0.13f + lp), cy + (int)(S * 0.5f), legC);
       canvas->drawLine(cx + (int)(l * S * 0.13f) + 1, cy + (int)(S * 0.3f), cx + (int)(l * S * 0.13f + lp) + 1, cy + (int)(S * 0.5f), legC); }
-    float open = 0.12f + 0.4f * (0.5f + 0.5f * sinf(st * 0.012f + c.ph));   // pincers open/close
+    float open = 0.12f + 0.4f * (0.5f + 0.5f * sinf(wrapAngle(st * 0.012f) + c.ph));   // pincers open/close
     for (int side = -1; side <= 1; side += 2) { int bx = cx + (int)(side * S * 0.46f), by = cy + (int)(S * 0.14f);
       for (int f2 = -1; f2 <= 1; f2 += 2) { int fx2 = bx + side * (int)(S * 0.2f), fy2 = by + f2 * (int)(open * S * 0.35f);
         canvas->fillEllipse(fx2, fy2, (int)(S * 0.18f), (int)(S * 0.09f) + 1, bodyC);
@@ -2596,7 +2612,7 @@ static void renderGardenEels(uint32_t now) {
 
   // rising bubbles on top of everything
   const uint16_t bubC = geC565(100, 135, 150);
-  for (GeBub& b : geBubA) { b.y -= b.sp * 1.5f; b.x += sinf(T * 2 + b.ph) * 0.3f;
+  for (GeBub& b : geBubA) { b.y -= b.sp * 1.5f; b.x += sinf(wrapAngle(T * 2) + b.ph) * 0.3f;
     if (b.y < -2) { b.y = 242; b.x = geRnd() * 240; }
     canvas->drawCircle((int)b.x, (int)b.y, (int)b.r, bubC); }
 }
@@ -2828,7 +2844,15 @@ static void renderGlobe(uint32_t now) {   // dotted lat/lon sphere spinning abou
   canvas->fillScreen(geC565(2,4,8));
   const float cx = 120, cy = 120, R = 240*0.41f;
   const int nLat = 16, nLon = 32;
-  float rotY = t*0.0005f*3, cosR = cosf(rotY), sinR = sinf(rotY);
+  // WRAP EVERY millis()-DERIVED ANGLE. Unwrapped, these grow without bound, and newlib's sinf/cosf
+  // fall off a cliff once |arg| passes 2^7*pi/2 (~201.06), where __ieee754_rem_pio2f leaves its
+  // medium-size path for a slower reduction. Measured on the ship board: this mode renders 4.7ms
+  // from cold and 11.7ms forever after ~6.4 MINUTES of uptime -- a 2.4x step that no bench session
+  // short enough to be convenient will ever see. The ramp is gradual (~45s) because the per-dot
+  // argument below spans ~22 radians across the 544 dots, so they cross the threshold in sequence.
+  // sin is 2*pi-periodic, so wrapping is mathematically identical and numerically MORE accurate --
+  // it is not bit-identical to the old code, it is better than it.
+  float rotY = wrapAngle(t*0.0015f), cosR = cosf(rotY), sinR = sinf(rotY);
   // morph amplitude: tilt-driven on device (QMI8658 in-plane gravity), time-based burst as fallback
   float morphAmt;
   static float gTiltSmooth = 0;
@@ -2838,9 +2862,9 @@ static void renderGlobe(uint32_t now) {   // dotted lat/lon sphere spinning abou
     gTiltSmooth += (rawMag - gTiltSmooth)*0.06f;   // low-pass into a smooth waveform
     morphAmt = gTiltSmooth*0.4f;                   // map 0..1 tilt to a 0..0.4 radial swell
   } else {
-    float mb = sinf(t*0.00013f); if (mb < 0) mb = 0; morphAmt = mb*mb*mb;   // 0 most of the time, swells in bursts
+    float mb = sinf(wrapAngle(t*0.00013f)); if (mb < 0) mb = 0; morphAmt = mb*mb*mb;   // 0 most of the time, swells in bursts
   }
-  float wobT = t*0.001f;
+  float wobT = wrapAngle(t*0.001f);   // the expensive one: 544 sinf a frame ride on this
   for (int la = 0; la <= nLat; la++) {
     float phi = (float)la/nLat*3.14159265f, sinP = sinf(phi), cosP = cosf(phi);
     uint16_t base = pColor(16, (int)((float)la/nLat*255));   // config palette by latitude, slow drift; depth-dimmed per-dot below
