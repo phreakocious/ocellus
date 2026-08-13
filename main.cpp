@@ -2744,9 +2744,15 @@ static uint16_t* fxBuf = nullptr;   // shared res x res grid, sized to the large
 //   - Emitting per-source-column runs so both vrow loads hoist out: 11737us / 11911us. Trades two
 //     stack loads for a data-dependent branch every ~3.75 pixels; the flat 240-iteration loop
 //     pipelines better than short runs do.
-// The naive version below beat all three. If you try again, measure on hardware before believing
-// the operation count -- and note the floor here is memory traffic (57600 lerps + stores a frame),
-// not arithmetic.
+//   - Bounding each row to the ROUND panel's disc, skipping the 21.1% of pixels that are not on the
+//     glass at all (bench-verified: 1.81M visible px, 0 mismatches): 9590us / 10017us, and Julia
+//     19542 -> 19992. Doing a fifth less work, measurably slower.
+// FOUR attempts, four losses, and the last one is the one that explains the rest: these loops are
+// PIPELINING-limited, not work-limited. `for (ox = 0; ox < 240; ...)` and `for (i = 0; i < res; ...)`
+// have compile-time-constant trip counts, so the compiler unrolls and software-pipelines them;
+// variable bounds force a prologue/epilogue and forfeit that, which costs more than 12361 skipped
+// pixels save. Reducing the work is not the lever here. Leave it alone, or change the ALGORITHM
+// (fewer passes over the framebuffer), not the trip counts.
 static void blitUp(int res, bool smooth) {   // generalizes renderSwirl's 64->240 upscale to any res<=240
   uint16_t* fb = canvas->getFramebuffer();
   static uint8_t mi[240], mi2[240], mw[240];
@@ -3648,17 +3654,28 @@ void renderEffect(int effect, uint32_t now) {
         constexpr int CX = 120, CY = 120, RAD = 120;
 
         uint16_t* buf = canvas->getFramebuffer();   // fills every pixel incl. the black surround -- no fillScreen needed
+        // Both the inverse rotation and the radius test are ARITHMETIC in x -- stepping x by one adds
+        // a constant to each -- so carry them instead of recomputing: dx*cv, dx*sv and dx*dx become
+        // three adds, over 57600 pixels. Exact integer identity ((dx+1)^2 = dx^2 + 2dx + 1), and the
+        // loop shape is untouched: same constant trip count, no added branch. That last part is the
+        // point -- see blitUp above, where four work-reducing rewrites all LOST because they made the
+        // trip count variable and forfeited unrolling. Reduce the work per iteration, not the count.
         for (int y = 0; y < 240; y++) {
           const int dy = y - CY;
+          int dx   = -CX;
+          int accX = dx * cv + dy * sv + 64;      // sx numerator at x = 0
+          int accY = -dx * sv + dy * cv + 64;     // sy numerator at x = 0
+          int d2   = dx * dx + dy * dy;           // radius test at x = 0
+          uint16_t* row = buf + y * 240;
           for (int x = 0; x < 240; x++) {
-            const int dx = x - CX;
             uint16_t c = BLACK;
-            if (dx * dx + dy * dy <= RAD * RAD) {                       // inside the round panel
-              const int sx = CX + (( dx * cv + dy * sv + 64) >> 7);     // inverse-rotate the sample point
-              const int sy = CY + ((-dx * sv + dy * cv + 64) >> 7);
+            if (d2 <= RAD * RAD) {                                      // inside the round panel
+              const int sx = CX + (accX >> 7);                          // inverse-rotate the sample point
+              const int sy = CY + (accY >> 7);
               c = yyBit(sx, sy) ? lit : dark;
             }
-            buf[y * 240 + x] = c;
+            row[x] = c;
+            d2 += 2 * dx + 1; dx++; accX += cv; accY -= sv;
           }
         }
         break;
