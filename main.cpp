@@ -2777,8 +2777,13 @@ static void renderJulia(uint32_t now) {   // res 96 -- escape-time Julia, c orbi
   const int res = 96; uint32_t t = now*9/20; int T = (int)((t*3)>>7);
   float cRe = fastSin(T)*0.006f, cIm = fastCos(T)*0.006f;
   const float hw = 1.5f, ctr = res/2.0f;   // centered on the grid, sized to fill the round panel
+  // (k-ctr)/ctr*hw takes only `res` distinct values and res/ctr/hw are all constants, so this was a
+  // float divide and a multiply per AXIS per pixel to rebuild the same 96 numbers. Table it once.
+  // Exact: identical expression, evaluated earlier.
+  static float jz[96]; static bool jzInit = false;
+  if (!jzInit) { for (int k = 0; k < res; k++) jz[k] = (k-ctr)/ctr*hw; jzInit = true; }
   auto px = [&](int x, int y) -> uint16_t {
-    float zr = (x-ctr)/ctr*hw, zi = (y-ctr)/ctr*hw, m2 = 0; int i = 0;
+    float zr = jz[x], zi = jz[y], m2 = 0; int i = 0;
     // zr*zr and zi*zi carry over: the next step's real part AND this step's m2 both want them, so
     // the original computed each twice per iteration. Same values, 2 fewer multiplies per step.
     float zr2 = zr*zr, zi2 = zi*zi;
