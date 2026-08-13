@@ -2798,15 +2798,34 @@ static void renderGlobe(uint32_t now) {   // dotted lat/lon sphere spinning abou
     }
   }
 }
+static uint8_t* roseLut = nullptr;   // renderRosewindow's per-pixel geometry; 3 bytes/px, see below
 static void renderRosewindow(uint32_t now) {   // radial mirror-fold stained-glass mandala
-  const int res = 64; uint32_t t = now*9/20; const int seg = 8; int T = (int)((t*3)>>5); float wedge = 6.2832f/seg;
-  for (int y = 0; y < res; y++) for (int x = 0; x < res; x++) {
-    float dx = x-32, dy = y-32, r = sqrtf(dx*dx+dy*dy);
-    float ang = atan2f(dy,dx); ang = fmodf(fmodf(ang,wedge)+wedge,wedge); if (ang > wedge/2) ang = wedge-ang;
-    int ai = (int)(ang*(256.0f/wedge)), ri = (int)(r*3);
-    int breath = 128 + (fastSin(T+(int)(r*2))>>1);
-    int v = ((fastSin(ri*4+T)+fastSin(ai*3-T)+breath+384)>>2) & 255;
-    fxBuf[y*res+x] = to565(PAL_stained[v]);
+  const int res = 64; uint32_t t = now*9/20; const int seg = 8; int T = (int)((t*3)>>5);
+  // r and ang depend ONLY on (x,y), over a grid whose size and fold count are both compile-time
+  // constants -- so the sqrtf + atan2f + two fmodf were being paid 4096 times a frame to recompute
+  // the same numbers. Build them once and keep the table (echoLut/swirlBuf precedent).
+  // Every index feeds fastSin, which is sinLUT[angle & 0xFF], so each one stores pre-masked in a
+  // byte and the frame's T adds on top: (a + T) & 0xFF == ((a & 0xFF) + T) & 0xFF, and likewise for
+  // the -T term. That makes this bit-identical to the float version, not merely close -- the
+  // truncations to int16_t differ only by multiples of 256, which the mask eats.
+  if (!roseLut) {
+    roseLut = (uint8_t*)malloc(res*res*3);   // 12 KB, built once on first entry, never freed
+    if (!roseLut) return;                    // alloc failure -> skip the frame, don't crash
+    const float wedge = 6.2832f/seg;
+    uint8_t* w = roseLut;
+    for (int y = 0; y < res; y++) for (int x = 0; x < res; x++) {
+      float dx = x-32, dy = y-32, r = sqrtf(dx*dx+dy*dy);
+      float ang = atan2f(dy,dx); ang = fmodf(fmodf(ang,wedge)+wedge,wedge); if (ang > wedge/2) ang = wedge-ang;
+      *w++ = (uint8_t)((int)(r*3)*4);                      // ri*4
+      *w++ = (uint8_t)((int)(ang*(256.0f/wedge))*3);       // ai*3
+      *w++ = (uint8_t)((int)(r*2));                        // breath phase
+    }
+  }
+  const uint8_t* p = roseLut;
+  for (int i = 0; i < res*res; i++, p += 3) {
+    int breath = 128 + (fastSin(T + p[2])>>1);
+    int v = ((fastSin(p[0] + T) + fastSin(p[1] - T) + breath + 384)>>2) & 255;
+    fxBuf[i] = to565(PAL_stained[v]);
   }
   blitUp(res, true);
 }
