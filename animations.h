@@ -32,6 +32,7 @@ constexpr uint8_t GREETZ_ID = 47;     // demoscene greetz scroller
 constexpr uint8_t GIF_ID    = 48;     // animated GIFs from LittleFS
 constexpr uint8_t ATLAS_BASE = 49;    // id 49: first ported creative-coding lab effect (atlas.html catalog)
 constexpr int ATLAS_COUNT  = 7;       // ids 49..55: Julia, Interference, Munching Squares, Wireframe Globe, Rose Window, Polar Rose, Fermat Spiral
+constexpr uint8_t GLOBE_ID = ATLAS_BASE + 3;   // id 52; reads accel+gyro, so it owns its frame -- see animWantsGyro/animWantsFlip
 constexpr int ANIM_COUNT   = ATLAS_BASE + ATLAS_COUNT;   // = 56; one PAST the highest playable id (55). An id BOUND, not a count (42..44 are holes; next effect -> 56+)
 constexpr uint64_t PLAYABLE_MASK = ((1ull << (EYE_COUNT + EFFECT_COUNT)) - 1)
                                  | (AUDIO_COUNT ? ((1ull << AUDIO_COUNT) - 1) << AUDIO_BASE : 0)

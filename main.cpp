@@ -914,7 +914,33 @@ static int moodPupilAim(int heldTarget) {
 }
 
 // Only modes that read gyro pay for it. Shared with setup()'s post-imuBegin re-apply -- keep one truth.
-static bool animWantsGyro(uint8_t id) { return id == YINYANG_ID || id == FLUID_ID || id == DEBUG_ID; }
+static bool animWantsGyro(uint8_t id) { return id == YINYANG_ID || id == FLUID_ID || id == GLOBE_ID || id == DEBUG_ID; }
+
+// Auto-flip only earns its keep on a mode with a definite "up" -- an eye, text, a sprite, a photo.
+// The rest are radial or abstract, where a gravity flip mid-view is a visible 180 jerk that buys
+// nothing. ponytail: a whitelist, because the doesn't-care list is the one that grows with every
+// effect added. Ids never move (see animations.h), so the literals are as stable as a constant.
+static bool animWantsFlip(uint8_t id) {
+  if (id < EYE_COUNT) return true;          // eyes 0..12: gaze, lids and brow all have an up
+  switch (id) {
+    case 13:              // Matrix -- glyphs fall, and the woven name reads one way
+    case 17:              // Tunnel -- the Doom corridor has a floor, with a trap door in it
+    case 24:              // Name Spiral -- text
+    case 27:              // DVD -- logo bitmap
+    case SLIDESHOW_ID:    // 32 -- uploaded photos
+    case QR_ID:           // 34
+    case 35:              // Toasters -- the flock flies one direction
+    case 37:              // Garden Eels -- sand floor at the bottom, water above
+#if OCELLUS_AUDIO
+    case AUDIO_BASE + 2:  // 40 Reactive Iris -- an eye
+#endif
+    case TREATCAT_ID:     // 46 -- a cat
+    case GREETZ_ID:       // 47 -- text, both renderings
+    case GIF_ID:          // 48 -- uploaded clips
+      return true;
+  }
+  return false;   // incl. Fluid/Yin-Yang/Globe, which read gravity themselves and lock their own frame
+}
 
 // Re-init per-animation state when an animation becomes active.
 void onAnimEnter(uint8_t id) {
@@ -947,7 +973,9 @@ void onAnimEnter(uint8_t id) {
 #if OCELLUS_AUDIO
   else if (id == AUDIO_DEBUG_ID || id == WATERFALL_ID) setPanelRotation(2);  // same lock, flipped: rotation 0 reads upside-down on the Waveshare board
 #endif
-  else if (id == YINYANG_ID)     setPanelRotation(0);                    // lock the frame: auto-flip would jerk the disc mid-spin
+  else if (id == YINYANG_ID || id == FLUID_ID) setPanelRotation(0);      // lock the frame: auto-flip would jerk the disc / fight the sim
+  else                           setPanelRotation(imuRotation());        // everyone else ENTERS at true gravity; animWantsFlip decides
+                                                                         // whether it keeps tracking (loop) or holds this frame for good
 #if OCELLUS_AUDIO
   if (id == AUDIO_BASE) resetBloom();                                     // Bloom (first audio id)
 #endif
@@ -2684,6 +2712,19 @@ static void renderSwirl(uint32_t now) {
   }
 }
 
+// --- IMU -> screen mapping (shared by Fluid, Wireframe Globe and the sensor-debug screen) ---
+// Hardware-validated mapping on the Waveshare board: accel Y is screen-horizontal and accel X is
+// screen-vertical, +y down like every other coordinate here. Return units of g so callers can
+// distinguish a shallow, face-up tilt from a strong orientation change. Everything goes through
+// screenGravity(), so debug and animations can never drift apart.
+constexpr int8_t ACCEL_X_SIGN = -1, ACCEL_Y_SIGN = 1;
+constexpr float ACCEL_COUNTS_PER_G = 8192.0f;    // QMI8658 CTRL2 = +/-4g
+constexpr float GYRO_RAD_PER_COUNT = 0.000273f;  // CTRL3 = +/-512dps: 64 LSB per deg/s
+static inline void screenGravity(int16_t ax, int16_t ay, float& gx, float& gy) {
+  gx = ACCEL_Y_SIGN * (float)ay / ACCEL_COUNTS_PER_G;   // screen-horizontal = accel Y
+  gy = ACCEL_X_SIGN * (float)ax / ACCEL_COUNTS_PER_G;   // screen-vertical = accel X
+}
+
 // ===================== ATLAS: creative-coding lab effects (ids 49..55) =====================
 // Ported from creative_coding/c++/effects.js. The px-grid effects (Julia, Interference, Munching
 // Squares) write a res x res RGB565 grid into the shared fxBuf, then blitUp() bilinear-upscales it
@@ -2850,6 +2891,7 @@ static void renderXormunch(uint32_t now) {
   }
   blitUp(res, false);
 }
+constexpr float GLOBE_IDLE_OMEGA = 0.675f;   // rad/s free spin -- exactly the old fixed rate (t*0.0015f on the 0.45x lab clock)
 static void renderGlobe(uint32_t now) {   // dotted lat/lon sphere spinning about Y; color = config palette by latitude (pole -> pole)
   float t = now*0.45f;
   canvas->fillScreen(geC565(2,4,8));
@@ -2863,18 +2905,39 @@ static void renderGlobe(uint32_t now) {   // dotted lat/lon sphere spinning abou
   // argument below spans ~22 radians across the 544 dots, so they cross the threshold in sequence.
   // sin is 2*pi-periodic, so wrapping is mathematically identical and numerically MORE accurate --
   // it is not bit-identical to the old code, it is better than it.
-  float rotY = wrapAngle(t*0.0015f), cosR = cosf(rotY), sinR = sinf(rotY);
-  // morph amplitude: tilt-driven on device (QMI8658 in-plane gravity), time-based burst as fallback
-  float morphAmt;
-  static float gTiltSmooth = 0;
-  int16_t ax, ay, az;
+  // The IMU drives three things here, which is why this mode sits OUT of auto-flip (animWantsFlip):
+  // the panel frame has to hold still for "world up" to mean anything. Gyro-Z torques the spin --
+  // spin the puck flat on the table and the globe spins with it (Yin-Yang's trick). It is not the
+  // literal axis (gyro-Z is rotation about the screen normal; the globe turns about screen-Y) but
+  // it is the only spin you can watch while you make it. In-plane gravity does the other two:
+  // magnitude swells the sphere, direction tips the pole so the globe stays upright in the world.
+  static float gvx = 0, gvy = 0;                 // low-passed screen-plane gravity, in g
+  static float omega = GLOBE_IDLE_OMEGA;         // rad/s about the globe's own axis
+  static float spin = 0;                         // integrated -- wrapped every frame, see the note above
+  static uint32_t lastMs = 0;
+  float dt = lastMs ? (float)(now - lastMs)*0.001f : 0.0f;   // a mode re-entry hands us a huge gap
+  lastMs = now; if (dt > 0.2f) dt = 0.2f;
+  float morphAmt, tipC = 1.0f, tipS = 0.0f;
+  int16_t ax, ay, az, gxr, gyr, gzr;
   if (imuPresent && imuReadAccel(&ax, &ay, &az)) {
-    float rawMag = aclf(sqrtf((float)ax*ax + (float)ay*ay)/8192.0f, 0.0f, 1.0f);   // 8192 counts/g (ACCEL_COUNTS_PER_G): 0 flat .. 1 on edge
-    gTiltSmooth += (rawMag - gTiltSmooth)*0.06f;   // low-pass into a smooth waveform
-    morphAmt = gTiltSmooth*0.4f;                   // map 0..1 tilt to a 0..0.4 radial swell
+    float gx, gy; screenGravity(ax, ay, gx, gy);
+    if (gAppliedRot == 2) { gx = -gx; gy = -gy; }            // entry-seeded frame; rotation 2 negates both screen axes
+    gvx += (gx - gvx)*0.06f; gvy += (gy - gvy)*0.06f;        // one low-pass serves both the swell and the tip
+    float m = sqrtf(gvx*gvx + gvy*gvy);
+    morphAmt = aclf(m, 0.0f, 1.0f)*0.4f;                     // 0 flat .. 0.4 on edge, as a radial swell
+    // North pole chases -g. Faded in by w because a flat puck has no in-plane direction, only
+    // noise, so it sits upright instead of hunting. The sign is hardware-verified on the ship
+    // board (rotate it screen-toward-you: the pole holds the ceiling), which also confirms
+    // screenGravity's +y-down convention -- documented for the axes, never for the sign until now.
+    float w = aclf(m*3.0f, 0.0f, 1.0f);
+    if (m > 0.01f) { float beta = atan2f(-gvx, gvy)*w; tipC = cosf(beta); tipS = sinf(beta); }
+    float target = GLOBE_IDLE_OMEGA + (imuReadGyro(&gxr, &gyr, &gzr) ? GYRO_RAD_PER_COUNT*(float)gzr : 0.0f);
+    omega += (target - omega)*0.05f;                         // ~0.6 s to spin up on a flick, the same to coast back
   } else {
     float mb = sinf(wrapAngle(t*0.00013f)); if (mb < 0) mb = 0; morphAmt = mb*mb*mb;   // 0 most of the time, swells in bursts
   }
+  spin = wrapAngle(spin + omega*dt);
+  float cosR = cosf(spin), sinR = sinf(spin);
   float wobT = wrapAngle(t*0.001f);   // the expensive one: 544 sinf a frame ride on this
   for (int la = 0; la <= nLat; la++) {
     float phi = (float)la/nLat*3.14159265f, sinP = sinf(phi), cosP = cosf(phi);
@@ -2885,7 +2948,8 @@ static void renderGlobe(uint32_t now) {   // dotted lat/lon sphere spinning abou
       float x0 = cosf(theta)*sinP, y0 = cosP, z0 = sinf(theta)*sinP;
       float xr = x0*cosR + z0*sinR, zr = -x0*sinR + z0*cosR, yr = y0;
       float Rp = R*(1 + morphAmt*0.38f*sinf(3*phi + 2*theta + wobT));
-      int sx = (int)(cx + xr*Rp), sy = (int)(cy - yr*Rp);
+      float px = xr*Rp, py = -yr*Rp;                       // screen offsets from centre, +y down
+      int sx = (int)(cx + px*tipC - py*tipS), sy = (int)(cy + px*tipS + py*tipC);   // in-plane tip: identity at tipC=1,tipS=0
       float alpha = zr < 0 ? 0.30f + 0.30f*(1+zr) : 0.55f + 0.45f*zr;   // far side dims (no real alpha: scale color toward the dark bg)
       canvas->fillRect(sx, sy, 3, 3, geC565((int)(cr*alpha),(int)(cg*alpha),(int)(cb*alpha)));
     }
@@ -4223,20 +4287,8 @@ void resetBloom() {
 }
 #endif  // OCELLUS_AUDIO
 
-// --- Fluid gravity mapping (shared by renderFluid and the sensor-debug screen) ---
-// Hardware-validated mapping on the Waveshare board: accel Y is screen-horizontal and accel X is
-// screen-vertical. Return units of g so Fluid can distinguish a shallow, face-up tilt from a strong
-// orientation change. Both callers go through fluidGravity(), so debug and animation stay identical.
-constexpr int8_t FLUID_AX_SIGN = -1, FLUID_AY_SIGN = 1;
-constexpr float ACCEL_COUNTS_PER_G = 8192.0f;   // QMI8658 CTRL2=+/-4g
-static inline void fluidGravity(int16_t ax, int16_t ay, float& gx, float& gy) {
-  gx = FLUID_AY_SIGN * (float)ay / ACCEL_COUNTS_PER_G;   // screen-horizontal = accel Y
-  gy = FLUID_AX_SIGN * (float)ax / ACCEL_COUNTS_PER_G;   // screen-vertical = accel X
-}
-
 #if defined(BOARD_WAVESHARE_128)
 static fluid::Sim fluidSim;                 // continuous surface + wave state; board only
-constexpr float STIR_SCALE = 0.000273f;     // gyro-Z counts -> rad/s (64 LSB per deg/s at +/-512dps)
 static uint32_t fluidLastMs = 0;
 
 void resetFluid() {
@@ -4245,7 +4297,7 @@ void resetFluid() {
   int16_t ax, ay, az;
   float gx, gy;
   if (imuPresent && imuReadAccel(&ax, &ay, &az)) {   // seed the pool at true down so a tilted
-    fluidGravity(ax, ay, gx, gy);                    // mode entry doesn't slosh over from screen-down
+    screenGravity(ax, ay, gx, gy);                    // mode entry doesn't slosh over from screen-down
     if (gx * gx + gy * gy >= fluid::DIRECT_TILT_G * fluid::DIRECT_TILT_G)
       fluidSim.angle = fluidSim.targetAngle = fluidSim.pendingAngle = atan2f(gy, gx);
   }
@@ -4256,9 +4308,9 @@ void renderFluid(uint32_t now) {
   float gx = 0, gy = 0, stir = 0;           // zero on IMU read failure: step() keeps the last target
   int16_t ax, ay, az;
   if (imuPresent && imuReadAccel(&ax, &ay, &az)) {
-    fluidGravity(ax, ay, gx, gy);           // shared accel->screen-gravity mapping
+    screenGravity(ax, ay, gx, gy);           // shared accel->screen-gravity mapping
     int16_t gxr, gyr, gzr;
-    if (imuReadGyro(&gxr, &gyr, &gzr)) stir = STIR_SCALE * (float)gzr;   // gyro-Z = spin about normal
+    if (imuReadGyro(&gxr, &gyr, &gzr)) stir = GYRO_RAD_PER_COUNT * (float)gzr;   // gyro-Z = spin about normal
   }
 
   float dt = fluidLastMs ? (float)(now - fluidLastMs) * 0.001f : 0.0f;
@@ -4373,7 +4425,7 @@ void renderSensorDebug(uint32_t now) {
   bool haveA = imuPresent && imuReadAccel(&ax, &ay, &az);
   if (imuPresent) imuReadGyro(&gyx, &gyy, &gyz);
   float gx = 0, gy = 1;
-  if (haveA) fluidGravity(ax, ay, gx, gy);   // the exact vector renderFluid feeds the sim
+  if (haveA) screenGravity(ax, ay, gx, gy);   // the exact vector renderFluid feeds the sim
 
   // Gravity arrow in the lower half: from a pivot dot toward "down". Tilt the board and it should
   // point at the physical low side; if it doesn't, the raw axes above tell you which axis/sign to fix.
@@ -5333,7 +5385,7 @@ void loop() {
   // its first line lands. The panel self-refreshes from GRAM, so the image simply holds. Placed
   // after drainTap: a save mid-audio-mode must not let the tap ring (~366ms) overrun.
   if (gCfgSetMs && millis() - gCfgSetMs < 250) { delay(1); return; }
-  if (imuPresent && isPlayableId(currentAnimId) && currentAnimId != FLUID_ID && currentAnimId != YINYANG_ID) { static uint32_t t=0; if (now-t>=200) { t=now; setPanelRotation(imuRotation()); } }   // accel auto-flip (Fluid/Yin-Yang/debug own their orientation)
+  if (imuPresent && isPlayableId(currentAnimId) && animWantsFlip(currentAnimId)) { static uint32_t t=0; if (now-t>=200) { t=now; setPanelRotation(imuRotation()); } }   // accel auto-flip, only for modes with an "up" (see animWantsFlip); the rest hold their entry frame
   if (g_pendingAnim >= 0) {
     currentAnimId = (uint8_t)g_pendingAnim;
     g_pendingAnim = -1;              // clear BEFORE onAnimEnter: it can take tens of ms (radio bring-up)
