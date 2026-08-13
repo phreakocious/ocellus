@@ -4048,7 +4048,28 @@ void renderEye(int theme, uint32_t now) {
       case 3: { int bt = (fastSin(now / 4) + 127) * 20 / 254; canvas->fillCircle(120, 120, 100+bt, pColor(3, 0)); canvas->fillCircle(120, 120, 80+bt, 0); } canvas->fillCircle(irX, irY, 65, 0xFFFF); break;
       case 4: for(int x=0; x<240; x+=20) { for(int y=0; y<240; y+=20) canvas->drawRect(x, y, 18, 18, pColor(20, x+y)); } canvas->fillCircle(irX, irY, 60, 0); canvas->fillCircle(irX, irY, 55, 0xFFFF); break;
       case 5: for(int i=0; i<400; i++) canvas->drawPixel(frand() % 240, frand() % 240, (uint16_t)frand()); canvas->fillCircle(irX, irY, 70, 0xFFFF); break;   // frand, not random(): see frand() -- esp_random() was ~25ms/frame here
-      case 6: for(int i=0; i<12; i++) canvas->fillCircle(120, 120, 118-(i*10), (i+now/100)%2==0 ? pColor(5,0):0); canvas->fillCircle(irX, irY, 70, 0xFFFF); break;
+      // Was 12 concentric FILLED discs drawn largest-first, each overdrawing everything inside it:
+      // pi*(118^2+108^2+...+8^2) = 194555 pixel writes -- 3.4x the whole framebuffer -- to produce an
+      // image covering pi*118^2 = 43744. Writes are the actual limit on this board (see blitUp), so
+      // draw each band as an ANNULUS: a pixel showed the colour of the smallest disc containing it,
+      // which is exactly its own band's colour, so the image is the same one. 4.4x fewer writes.
+      // Innermost band keeps radius 0 so the centre still fills before the iris goes on top.
+      case 6: {
+        for (int i = 0; i < 12; i++) {
+          uint16_t col = (i + now/100) % 2 == 0 ? pColor(5,0) : 0;
+          const int rout = 118 - i*10, rin = (i == 11) ? 0 : rout - 10;
+          const int ro2 = rout*rout, ri2 = rin*rin;
+          for (int dy = -rout; dy <= rout; dy++) {
+            int ho = (int)sqrtf((float)(ro2 - dy*dy));
+            if (dy*dy >= ri2) canvas->drawFastHLine(120-ho, 120+dy, 2*ho+1, col);
+            else {                                   // two spans, skipping the hole
+              int hi = (int)sqrtf((float)(ri2 - dy*dy));
+              canvas->drawFastHLine(120-ho,   120+dy, ho-hi, col);
+              canvas->drawFastHLine(120+hi+1, 120+dy, ho-hi, col);
+            }
+          }
+        }
+        canvas->fillCircle(irX, irY, 70, 0xFFFF); break; }
       case 7: canvas->fillCircle(120, 120, 118, gConfig.voidColor); canvas->fillCircle(irX, irY, 80, 0xFFFF); break;
       case 8: canvas->fillRect(irX-60, irY-60, 120, 120, 0xFFFF); canvas->fillRect(puX-25, puY-25, 50, 50, gConfig.irisColor); canvas->fillRect(puX-15, puY-15, 30, 30, 0); break;
       case 9: canvas->fillCircle(120, 120, 118, 0xF81F); canvas->fillCircle(irX, irY, 80, 0xFFFF); break;
