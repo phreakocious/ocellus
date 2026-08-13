@@ -2715,6 +2715,22 @@ static void atlasInit() {
 }
 
 static uint16_t* fxBuf = nullptr;   // shared res x res grid, sized to the largest (julia 140^2)
+// This is the shared floor under every fxBuf mode and it dominates them -- Munching Squares renders
+// (x^y)+tt per pixel, arithmetically nothing, and still measures ~9.5ms, which is essentially all
+// blitUp. It is therefore the most tempting thing in this file to optimize, and it resists.
+// MEASURED FAILURES, 2026-08-13, all byte-identical output (bench-checked 2.76M px, 0 mismatches),
+// all SLOWER on the ship board. Baseline Munching 9508us / Rose Window 9899us:
+//   - Caching mi/mi2/mw across frames (they depend only on res+smooth): worth ~20us, lost in noise.
+//   - Spreading each source row pair once and holding it (240 output rows draw from only `res`
+//     source rows, so each pixel was spread ~7.5x/frame) + the above: 11679us / 11836us, +2.2ms.
+//     The swapped s0/s1 POINTERS appear to defeat the aliasing analysis that lets the original keep
+//     the tight sequential loop in registers -- fewer operations, worse code.
+//   - Emitting per-source-column runs so both vrow loads hoist out: 11737us / 11911us. Trades two
+//     stack loads for a data-dependent branch every ~3.75 pixels; the flat 240-iteration loop
+//     pipelines better than short runs do.
+// The naive version below beat all three. If you try again, measure on hardware before believing
+// the operation count -- and note the floor here is memory traffic (57600 lerps + stores a frame),
+// not arithmetic.
 static void blitUp(int res, bool smooth) {   // generalizes renderSwirl's 64->240 upscale to any res<=240
   uint16_t* fb = canvas->getFramebuffer();
   static uint8_t mi[240], mi2[240], mw[240];
@@ -2739,22 +2755,64 @@ static void renderJulia(uint32_t now) {   // res 96 -- escape-time Julia, c orbi
   const int res = 96; uint32_t t = now*9/20; int T = (int)((t*3)>>7);
   float cRe = fastSin(T)*0.006f, cIm = fastCos(T)*0.006f;
   const float hw = 1.5f, ctr = res/2.0f;   // centered on the grid, sized to fill the round panel
-  for (int y = 0; y < res; y++) for (int x = 0; x < res; x++) {
+  auto px = [&](int x, int y) -> uint16_t {
     float zr = (x-ctr)/ctr*hw, zi = (y-ctr)/ctr*hw, m2 = 0; int i = 0;
-    while (i < 40) { float nr = zr*zr-zi*zi+cRe, ni = 2*zr*zi+cIm; zr = nr; zi = ni; m2 = zr*zr+zi*zi; if (m2 > 64) break; i++; }
-    uint16_t col;
-    if (i >= 40) col = to565(PAL_escape[255]);
-    else { float mu = i + 1.0f - 64.0f/m2; col = to565(PAL_escape[acli((int)(mu/40*255),0,255)]); }   // cheap continuous shade in [i,i+1) -- was per-pixel logf(logf(sqrt)), ~2 transcendentals/pixel
-    fxBuf[y*res+x] = col;
+    // zr*zr and zi*zi carry over: the next step's real part AND this step's m2 both want them, so
+    // the original computed each twice per iteration. Same values, 2 fewer multiplies per step.
+    float zr2 = zr*zr, zi2 = zi*zi;
+    while (i < 40) {
+      float ni = 2*zr*zi + cIm;
+      zr = zr2 - zi2 + cRe; zi = ni;
+      zr2 = zr*zr; zi2 = zi*zi; m2 = zr2 + zi2;
+      if (m2 > 64) break;
+      i++;
+    }
+    if (i >= 40) return to565(PAL_escape[255]);
+    float mu = i + 1.0f - 64.0f/m2;   // cheap continuous shade in [i,i+1) -- was per-pixel logf(logf(sqrt)), ~2 transcendentals/pixel
+    return to565(PAL_escape[acli((int)(mu/40*255),0,255)]);
+  };
+  // z -> z^2 + c is EVEN in z, and (-a)*(-a) == a*a exactly in IEEE -- so z and -z land on the same
+  // value after a single step and escape on the same iteration with the same m2. The figure is
+  // therefore 180-degree rotationally symmetric about the grid centre and half of it is free, with
+  // output identical pixel for pixel (not approximately: the grid coordinate itself negates exactly,
+  // since (x-ctr)/ctr*hw flips sign bit-for-bit).
+  // The mirror of (x,y) is (res-x, res-y), so column 0 and row 0 are computed directly -- theirs
+  // would land at res, off the grid. 4704 escape loops a frame instead of 9216.
+  for (int y = 0; y < res; y++) fxBuf[y*res] = px(0, y);
+  for (int x = 1; x < res; x++) fxBuf[x] = px(x, 0);
+  for (int y = 1; y < res/2; y++) for (int x = 1; x < res; x++) {
+    uint16_t c = px(x, y);
+    fxBuf[y*res + x] = c; fxBuf[(res-y)*res + (res-x)] = c;
   }
+  for (int x = 1; x < res/2; x++) {          // the centre row mirrors onto itself
+    uint16_t c = px(x, res/2);
+    fxBuf[(res/2)*res + x] = c; fxBuf[(res/2)*res + (res-x)] = c;
+  }
+  fxBuf[(res/2)*res + res/2] = px(res/2, res/2);   // the fixed point of the mirror
   blitUp(res, true);
 }
+static uint8_t* interfLut = nullptr;   // renderInterference's per-source phase; n bytes/px, see below
 static void renderInterference(uint32_t now) {
   const int res = 64; uint32_t t = now*9/20; int T = (int)((t*3)>>4); const int k = 6, n = 2;
   static const int SRC[4][2] = {{16,16},{48,48},{48,16},{16,48}};
-  for (int y = 0; y < res; y++) for (int x = 0; x < res; x++) {
-    int v = 0; for (int i = 0; i < n; i++) { int dx = x-SRC[i][0], dy = y-SRC[i][1]; int dist = (int)(sqrtf((float)(dx*dx+dy*dy))*2); v += fastSin(dist*k-T); }
-    fxBuf[y*res+x] = to565(PAL_plasma[acli((v+n*127)*255/(n*254),0,255)]);
+  // dist depends only on (x,y) and a compile-time SRC table, so the n sqrtf per pixel were
+  // recomputing constants every frame -- the same bug as renderRosewindow, and the same fix.
+  // dist*k feeds fastSin (sinLUT[a & 0xFF]), so it stores pre-masked in a byte and the frame's -T
+  // applies on top: bit-identical, not merely close.
+  if (!interfLut) {
+    interfLut = (uint8_t*)malloc(res*res*n);   // 8 KB, built once on first entry, never freed
+    if (!interfLut) return;                    // alloc failure -> skip the frame, don't crash
+    uint8_t* w = interfLut;
+    for (int y = 0; y < res; y++) for (int x = 0; x < res; x++)
+      for (int i = 0; i < n; i++) {
+        int dx = x-SRC[i][0], dy = y-SRC[i][1];
+        *w++ = (uint8_t)((int)(sqrtf((float)(dx*dx+dy*dy))*2) * k);
+      }
+  }
+  const uint8_t* p = interfLut;
+  for (int i = 0; i < res*res; i++, p += n) {
+    int v = 0; for (int j = 0; j < n; j++) v += fastSin(p[j] - T);
+    fxBuf[i] = to565(PAL_plasma[acli((v+n*127)*255/(n*254),0,255)]);
   }
   blitUp(res, true);
 }
