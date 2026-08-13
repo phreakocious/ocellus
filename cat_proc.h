@@ -243,13 +243,24 @@ static void catEllipse(CatRaster& r, int cx, int cy, int rx, int ry, uint8_t idx
     for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) catPlot(r, x, y, idx);
     return;
   }
-  for (int y = y0; y <= y1; y++)
+  // Both normals were recomputed per CELL, at two integer divisions each -- the most expensive
+  // instruction in this loop by a wide margin. ey/ry is loop-invariant in x, and ex/rx depends only
+  // on x, so it tabulates once per ellipse: (2rx+1) divisions instead of (2rx+1)*(2ry+1). Same
+  // division results, so the shading is identical. ey*ey*rx2 hoists out of the x loop for free.
+  static int16_t nxTab[CAT_GW + 2];
+  if (r.ramp) for (int x = x0; x <= x1; x++) nxTab[x - x0] = (int16_t)((x - cx) * 256 / rx);
+  const int rxry2 = rx2 * ry2;
+  for (int y = y0; y <= y1; y++) {
+    const int ey = y - cy;
+    const int eyrx2 = ey * ey * rx2;
+    const int ny = r.ramp ? ey * 256 / ry : 0;
     for (int x = x0; x <= x1; x++) {
-      int ex = x - cx, ey = y - cy;
-      if (ex * ex * ry2 + ey * ey * rx2 > rx2 * ry2) continue;
+      int ex = x - cx;
+      if (ex * ex * ry2 + eyrx2 > rxry2) continue;
       // (ex/rx, ey/ry) IS the hemisphere normal — the containment test above already had it.
-      catPlot(r, x, y, r.ramp ? catShade(r, ex * 256 / rx, ey * 256 / ry) : idx);
+      catPlot(r, x, y, r.ramp ? catShade(r, nxTab[x - x0], ny) : idx);
     }
+  }
 }
 
 static void catCapsule(CatRaster& r, int x0, int y0, int x1, int y1, int rad, uint8_t idx) {
