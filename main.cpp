@@ -64,6 +64,8 @@ void renderSlideshow(uint32_t now);
 static void greetzOnEnter();           // defined near renderGreetz; onAnimEnter calls it on entry
 static void gifRelease();              // defined near renderGif; onAnimEnter frees the decoder on exit
 static void carouselOverlay();          // defined above loop(); draws the carousel name strip
+static void profDump();                 // defined beside profTick; {"cmd":"prof"} dumps the per-id table
+static void profClear();                // {"cmd":"profclr"}
 #if OCELLUS_AUDIO
 void resetBloom();
 void renderAudioDebug(uint32_t now);
@@ -221,6 +223,15 @@ void pollConfigSerial() {
         for (int i = 0; i < gBatt.logSize(); i++)
           Serial.printf(i ? ",%d" : "%d", gBatt.logEmaAt(i));
         Serial.println("]}");
+        g_rxbuf.clear(); continue;
+      }
+      if (g_rxbuf.find("\"cmd\":\"profclr\"") != std::string::npos) {   // {"cmd":"profclr"} -> zero the per-id table
+        profClear();
+        Serial.println("{\"type\":\"profclr\"}");
+        g_rxbuf.clear(); continue;
+      }
+      if (g_rxbuf.find("\"cmd\":\"prof\"") != std::string::npos) {   // {"cmd":"prof"} -> per-id render/flush/duty table;
+        profDump();                                                 // closing quote keeps it off "profclr"
         g_rxbuf.clear(); continue;
       }
       {   // {"cmd":"pet"} / {"cmd":"petsim","full":N,"en":N} -> read or force the pet stats
@@ -2818,22 +2829,44 @@ static void renderPolarrose(uint32_t now) {   // layered rose curve r = cos(k*th
   // full k cycle: original 15.50-21.69ms, round (span to 15.05) 16.46-22.64ms, floor (span to
   // 4*PI) 15.60-21.64ms. floor is at parity with the original. All three held min 28 fps -- the
   // 28 fps floor is inherent to the effect (long chords at low k), not something this changed.
+  // CORRECTION 2026-08-13: that last claim was wrong, and the units that shipped to DEFCON stuttered
+  // because of it. The floor was the ~11k per-sample cosf/sinf below, not the chord length -- the
+  // trig recurrence took render 18.21/22.19ms -> 8.50/11.55ms avg/max and fps 29.6 -> 30.2 (the cap),
+  // measured with {"cmd":"prof"}. The reasoning above is still sound where it is actually about ink:
+  // capping the SAMPLE count is noise because cost tracks curve length. Trig cost tracks sample count,
+  // which is a different bill, and this had 3780 samples a frame paying it three times over.
+  // Why it mattered beyond looks: at 18.2ms render + 14ms flush the frame gap was ~0.8ms, under the
+  // gap > 3 threshold in loop(), so this mode NEVER light-slept -- 95% duty against 54-69% for every
+  // other mode. It was the single biggest battery draw on the board.
   float kk = fabsf(k); if (kk < 0.5f) kk = 0.5f;
   int   n  = (int)floorf(4*kk); if (n < 1) n = 1;       // whole half-periods
   float a0 = 1.5708f/kk, span = n*3.14159f/kk;
   float rot = fc*0.0008f;                        // whole-figure spin, ~131 s/turn ("very slowly")
+  // Step the span in N equal parts rather than by a fixed 0.02: a stepped loop stops up to one
+  // step short, and at k = 7 that leaves the far end ~14 px out from the centre -- a visible stub,
+  // which is the whole artifact we are removing. Dividing exactly lands the last sample on r == 0.
+  int N = (int)(span/0.02f) + 1; float step = span/N;
+  // Both angles are ARITHMETIC in i: a_i = a0 + i*step, so kk*a_i and t_i = a_i + rot each advance by
+  // a FIXED rotation every sample. Advance a unit vector by that rotation instead of calling cosf/sinf
+  // per sample -- 6 layers x ~630 samples x 3 calls = ~11k trig calls a frame collapse to the 8 seeds
+  // below. Identical recurrence, identical reasoning, to renderFermat further down; hoisted out of the
+  // L loop because a0/step/rot/kk are all fixed for the frame, so every layer restarts from one seed.
+  // ponytail: drifts ~5e-5 over 630 steps in float32 (~5e-3 px at this radius) and reseeds every
+  // frame, so it never accumulates -- re-normalise only if the sample count ever grows a lot.
+  const float cd1 = cosf(kk*step), sd1 = sinf(kk*step);   // per-sample rotation, radius angle
+  const float cd2 = cosf(step),    sd2 = sinf(step);      // per-sample rotation, position angle
+  const float r0c = cosf(kk*a0),   r0s = sinf(kk*a0);     // seed: kk*a at i = 0
+  const float t0c = cosf(a0+rot),  t0s = sinf(a0+rot);    // seed: t at i = 0
   for (int L = 0; L < 6; L++) {
     uint16_t col = hsv565(fmodf(fc + L*30, 360), 0.75f, 0.90f);
     float scale = R*(1 - L*0.13f), px = 0, py = 0; bool first = true;
-    // Step the span in N equal parts rather than by a fixed 0.02: a stepped loop stops up to one
-    // step short, and at k = 7 that leaves the far end ~14 px out from the centre -- a visible stub,
-    // which is the whole artifact we are removing. Dividing exactly lands the last sample on r == 0.
-    int N = (int)(span/0.02f) + 1; float step = span/N;
+    float rc = r0c, rs = r0s, tc = t0c, ts = t0s;
     for (int i = 0; i <= N; i++) {
-      float a = a0 + i*step;
-      float r = cosf(kk*a)*scale, t = a + rot, x = cx + cosf(t)*r, y = cy + sinf(t)*r;
+      float r = rc*scale, x = cx + tc*r, y = cy + ts*r;
       if (!first) canvas->drawLine((int)px, (int)py, (int)x, (int)y, col);
       px = x; py = y; first = false;
+      float nrc = rc*cd1 - rs*sd1; rs = rc*sd1 + rs*cd1; rc = nrc;   // advance both angles one step
+      float ntc = tc*cd2 - ts*sd2; ts = tc*sd2 + ts*cd2; tc = ntc;
     }
   }
 }
@@ -4793,12 +4826,40 @@ void renderEcho(uint32_t now) {
 // pushed over SPI)? It has to be a Serial line and not a field on the audio-debug screen, because
 // that screen can only ever profile ITSELF; the mode under investigation is a different one.
 // Reported in us, avg/max over the window, so there's no float formatting and no rounding to argue with.
+// Per-id accumulation, underneath the once-a-second line above. That line answers "what is this mode
+// doing right now"; this table answers "which of the 40-odd modes is the expensive one", which is the
+// question a unit in the field actually poses -- nobody can sit and watch serial through a full
+// carousel sweep and catch a clean window per mode (and render cost is famously NOT a mode's identity
+// here -- see the id-47 lesson). It also carries the one number that maps to battery: duty, the share
+// of wall time the silicon is awake. loop() light-sleeps the frame gap, so a mode whose render+flush
+// exceeds the frame budget never reaches that branch at all and burns whole multiples of a cheap
+// mode's power. That makes "slow mode" and "short battery" the same finding, not two.
+// Indexed by id: ANIM_COUNT is an id BOUND, which is wrong for membership but exactly right for a
+// table stride. ~1.3 KB of internal RAM, never freed.
+struct ProfSlot { uint32_t frames, rSum, fSum, rMax, fMax, wallMs; };
+static ProfSlot gProf[ANIM_COUNT];
+
 static void profTick(uint8_t id, uint32_t renderUs, uint32_t flushUs) {
   static uint32_t winStart = 0, rSum = 0, fSum = 0, rMax = 0, fMax = 0, n = 0;
   rSum += renderUs; fSum += flushUs; n++;
   if (renderUs > rMax) rMax = renderUs;
   if (flushUs  > fMax) fMax = flushUs;
   uint32_t now = millis();
+  // Before the window's early return -- this accumulates every frame, not once a second.
+  {
+    static uint8_t lastId = 0xFF; static uint32_t lastMs = 0;
+    if (id < ANIM_COUNT) {
+      ProfSlot& s = gProf[id];
+      s.frames++; s.rSum += renderUs; s.fSum += flushUs;
+      if (renderUs > s.rMax) s.rMax = renderUs;
+      if (flushUs  > s.fMax) s.fMax = flushUs;
+      // Only charge wall time when the previous frame was the SAME mode: the frame that crosses a
+      // switch spans two modes (plus onAnimEnter), and charging it to either one poisons that mode's
+      // duty with a multi-hundred-ms outlier. Dropping one frame per switch costs nothing.
+      if (id == lastId) s.wallMs += now - lastMs;
+    }
+    lastId = id; lastMs = now;
+  }
   if ((uint32_t)(now - winStart) < 1000) return;
   // pkt/s is here (not just on the audio-debug screen) because the screen can only report its own mode:
   // this is how you see the radio is actually feeding the mode you're looking at. 0 in non-audio modes --- the
@@ -4811,6 +4872,27 @@ static void profTick(uint8_t id, uint32_t renderUs, uint32_t flushUs) {
                        (unsigned long)(pkt - winPkt), (unsigned long)ESP.getFreeHeap());
   winStart = now; winPkt = pkt; rSum = fSum = rMax = fMax = n = 0;
 }
+
+// Plain text on the [prof] channel, not JSON: every host tool here already skips unparseable lines,
+// and one line per id keeps a dropped byte from costing the whole table (a single JSON blob would).
+// name goes LAST because it contains spaces ("Polar Rose") -- every field before it stays splittable.
+// duty is integer percent of wall time spent awake; >=100 means the mode never reached the frame-gap
+// nap, i.e. it is running the silicon flat out. Nothing here is persisted -- a boot clears it.
+static void profDump() {
+  for (int id = 0; id < ANIM_COUNT; id++) {
+    const ProfSlot& s = gProf[id];
+    if (!s.frames || !s.wallMs) continue;              // never rendered, or only ever one frame at a time
+    uint32_t fps10 = (uint32_t)((uint64_t)s.frames * 10000 / s.wallMs);
+    uint32_t duty  = (uint32_t)(((uint64_t)s.rSum + s.fSum) / ((uint64_t)s.wallMs * 10));   // us / (ms*10) = %
+    Serial.printf("[profdump] id=%d fps=%lu.%lu render=%lu/%lu flush=%lu/%lu duty=%lu%% frames=%lu name=%s\n",
+                  id, (unsigned long)(fps10 / 10), (unsigned long)(fps10 % 10),
+                  (unsigned long)(s.rSum / s.frames), (unsigned long)s.rMax,
+                  (unsigned long)(s.fSum / s.frames), (unsigned long)s.fMax,
+                  (unsigned long)duty, (unsigned long)s.frames, animName((uint8_t)id));
+  }
+  Serial.println("[profdump] end");
+}
+static void profClear() { memset(gProf, 0, sizeof gProf); }
 
 // The strip is drawn over modes whose framebuffer PERSISTS between frames (the no-clear list in
 // loop()), so it would leave a scar with nothing to repaint it. Of that no-clear list, only
