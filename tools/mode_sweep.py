@@ -59,7 +59,12 @@ def sample(ser, secs):
         r.append(int(m.group("render")))
         f.append(int(m.group("flush")))
     med = lambda v: statistics.median(v) if v else None
-    return {"render_us": med(r), "flush_us": med(f), "fps": med(fps), "n": len(r)}
+    # min/max are load-bearing, not decoration. Wormhole (id 33) swings 2572-6893 us WITHIN its own
+    # cycle; two 5s windows at different phases faked a 1.41x "uptime step" that a 90s sample showed
+    # running the other way (measured 2026-08-24). A median with no spread beside it cannot be
+    # trusted, and compare() below refuses to call a step when the ranges overlap.
+    return {"render_us": med(r), "flush_us": med(f), "fps": med(fps), "n": len(r),
+            "render_min": min(r) if r else None, "render_max": max(r) if r else None}
 
 def sweep(port, label, dwell, settle):
     import serial
@@ -94,11 +99,26 @@ def compare(a_path, b_path):
             continue
         rows.append((n["render_us"] / m["render_us"], m, n))
     rows.sort(key=lambda r: -r[0])
-    print(f"{'id':<4} {'mode':<22} {a['label']:>10} {b['label']:>10} {'ratio':>7}")
+    span = lambda m: (m["render_max"] - m["render_min"]) if m.get("render_max") is not None else -1
+    print(f"{'id':<4} {'mode':<22} {a['label']:>10} {b['label']:>10} {'ratio':>7} "
+          f"{'spread':>8}  verdict")
     for ratio, m, n in rows:
-        flag = "  <-- STEP" if ratio >= 1.5 else ""
+        verdict = ""
+        if ratio >= 1.5 or ratio <= 1 / 1.5:
+            lo, hi = (m, n) if ratio > 1 else (n, m)
+            if m.get("fps") != n.get("fps"):
+                # id 47 alternates two renderings per entry and the crawl is capped at
+                # NFO_MAX_FPS=24, so it reads 25 fps against everything else's 31. A cost change
+                # that comes with an fps change is a different renderer, not a slower one.
+                verdict = "different renderer (fps changed) -- NOT a step"
+            elif (lo.get("render_max") is None or hi.get("render_min") is None
+                  or lo["render_max"] >= hi["render_min"]):
+                verdict = "within-cycle spread overlaps -- NOT separable"
+            else:
+                verdict = "<-- STEP"
+        # widest of the two within-cycle spreads: if it rivals the delta, the medians are noise
         print(f"{m['id']:<4} {m['name']:<22} {m['render_us']:>10.0f} {n['render_us']:>10.0f} "
-              f"{ratio:>7.2f}{flag}")
+              f"{ratio:>7.2f} {max(span(m), span(n)):>8}  {verdict}")
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
