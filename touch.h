@@ -66,7 +66,7 @@ bool touchBegin();                   // release RST high, probe 0x15; true if fo
 TouchGesture touchPoll();            // one gesture per finger-down; TOUCH_NONE when idle
 
 // Live finger state, published as ONE packed word. The carousel reads this from loop() while
-// touchPoll() writes it from buttonReadTask -- two tasks on two cores. Three separate fields
+// touchPoll() writes it from sensorReadTask -- two tasks on two cores. Three separate fields
 // would let a reader pair a fresh `down` with a stale x from the PREVIOUS touch, which shows up
 // as a garbage first drag delta and a visible jump. A single aligned 32-bit store cannot tear.
 // Same idiom as gTreatTap.

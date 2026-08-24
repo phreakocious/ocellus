@@ -35,6 +35,40 @@ constexpr int      BATT_RISE_WINDOWS     = 2;      // the case no step can (boot
                                                    // history is gone). Measured at low SoC: charge climbs ~34mV/min vs
                                                    // +/-6mV sample noise. Two windows is what separates it from cell
                                                    // relaxation after a heavy mode, which climbs once then flattens.
+constexpr int      BATT_FLAT_MV          = 4;      // The re-entry rule the three above cannot provide. A charger that has
+constexpr int      BATT_FLAT_WINDOWS     = 5;      // TERMINATED holds the cell flat at a resting float that lands INSIDE the
+                                                   // 4100/4150 dead band -- too low to re-arm the latch, too high to release
+                                                   // it, and far too flat for the step (+40mV) or rise (+10mV/window x2)
+                                                   // rules. The termination sag clears usb and NOTHING can set it again, so
+                                                   // a unit sitting on USB stops refreshing stayAwakeUsb and deep-sleeps
+                                                   // (MEASURED 2026-08-22 on 5AB0168012: stuck at 4136-4144, 4 sleeps in
+                                                   // 24h; 5B5F027146 sat in the same band, latched only by history).
+                                                   // What still separates the two: a charger holds the cell FLAT
+                                                   // (+0.4..+0.6 mV/min, measured on all THREE bench units) while the
+                                                   // board's own ~52mA load drags an unpowered cell DOWN (-8.9mV/min
+                                                   // sustained, same board same day). FLAT is the signal, and being
+                                                   // differential it is immune to the per-unit ADC offset that makes the
+                                                   // absolute pair above need calibration.
+                                                   // WINDOWS is 5 and must stay >=5: a soft-unplug rest plateau is ALSO
+                                                   // flat for ~2 min (relaxation, before discharge takes over) -- see
+                                                   // test_usb_soft_unplug_sag_clears_latch_inside_band, whose 2-min
+                                                   // plateau passes ONLY because 2 < 5.
+                                                   // The rule is gated on ema >= BATT_USB_OFF_MV, and that is NOT a tunable
+                                                   // floor: below it the hysteresis rule clears the latch on the very next
+                                                   // 5s sample, so setting usb there does not stick -- it FLAPS, taking
+                                                   // stayAwakeUsb and the static flush skip with it. Caught on hardware
+                                                   // (board C at a simulated 4085, on at the 5th window and off 5s later,
+                                                   // forever); pinned by test_flat_rule_never_latches_below_the_off_
+                                                   // threshold. An earlier cut used an independent 4050 "floor" and had
+                                                   // exactly that bug, so keep this tied to BATT_USB_OFF_MV by name.
+                                                   // KNOWN EXPOSURE, judged and accepted: -8.9mV/min was measured in a
+                                                   // FLUSHING mode (~52mA). The static-frame flush skip is gated on
+                                                   // !usbPowered(), i.e. it is ACTIVE exactly while this rule evaluates, so
+                                                   // a battery unit parked in a static mode (slideshow dwell, QR, GIF
+                                                   // between frames) draws less and its discharge could read as flat. It
+                                                   // self-corrects: a false latch re-enables the flush, current goes back
+                                                   // up, the cell falls and the sag rule clears it -- and BATT_CUTOFF_MV
+                                                   // guards the cell throughout. Exposure is bounded to 4100..4150.
 constexpr int      BATT_SAG_MV           = 15;     // EMA falling this much per window while usb-latched = unplugged: a
                                                    // charger holds the cell FLAT (measured +/-9mV raw noise), so a
                                                    // sustained sag can only mean VBUS is gone -- catches the unit whose
@@ -74,6 +108,7 @@ struct BatteryMonitor {
   bool     slopeArmed = false;           // separate from slopeMs: a first sample at millis()==0 would
                                          // otherwise leave slopeMs falsy and re-anchor forever
   uint8_t  riseRun = 0;                  // consecutive windows the EMA climbed >= BATT_RISE_MV
+  uint8_t  flatRun = 0;                  // consecutive windows the EMA did not FALL (see BATT_FLAT_MV)
   uint32_t lastSplashMs = 0;
   uint16_t logMv[BATT_LOG_N] = {};
   uint16_t logEma[BATT_LOG_N] = {};

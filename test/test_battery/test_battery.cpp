@@ -251,6 +251,43 @@ void test_chg_survives_the_window_after_a_deep_unplug_sag() {
 // The calibration ring records the exact (raw, pre-update EMA) pair each feed compared, oldest
 // first, and keeps only the last BATT_LOG_N. logCount keeps counting past the ring so a
 // mid-session reboot (RAM ring restarts near zero) is detectable from the dump.
+void test_flat_rule_never_latches_below_the_off_threshold() {
+  // The flat rule must never set the latch where BATT_USB_OFF_MV will immediately clear it: the two
+  // then fight on every 5s sample. MEASURED on hardware 2026-08-22 -- board C held at a simulated
+  // 4085 latched on at the 5th flat window and cleared on the very next feed, forever. A FLAPPING
+  // latch is worse than a stuck one: it flaps stayAwakeUsb and the static flush skip with it.
+  BatteryMonitor b;
+  uint32_t t = 0;
+  for (int i = 0; i < 10; i++, t += 5000) b.feed(4200, t);
+  TEST_ASSERT_TRUE(b.usbPowered());
+  b.feed(4085, t); t += 5000;                    // -115 step: unplugged, resting BELOW the threshold
+  TEST_ASSERT_FALSE(b.usbPowered());
+  for (int i = 0; i < 200; i++, t += 5000) {     // ~17 min flat, far past BATT_FLAT_WINDOWS
+    b.feed(4085, t);
+    TEST_ASSERT_FALSE(b.usbPowered());           // never latches, and so never flaps
+  }
+}
+
+void test_usb_latch_survives_charge_termination_into_dead_band() {
+  // MEASURED 2026-08-22 on 5AB0168012. Endpoints are real, the taper shape between them is modeled:
+  // actively charging reads 4205-4211 (batlog ring, post-replug); once the charger TERMINATES the
+  // cell relaxes and rests at 4136-4144 under the board's own ~52mA load, climbing +0.5mV/min over
+  // 30 min. That resting value is inside the 4100/4150 dead band: too low to re-arm the latch, too
+  // high to release it, and far too flat for the step (+40mV) or rise (+10mV/window x2) detectors.
+  // So the termination sag clears usb, nothing can ever set it again, stayAwakeUsb stops refreshing
+  // the idle timer, and a unit sitting on USB deep-sleeps. Observed 4 times in 24h on a bench board.
+  // Termination is NOT an unplug: on battery the same board falls 4.2-8.9 mV/min (same batlog),
+  // which is what a flat-window rule must separate this from.
+  BatteryMonitor b;
+  uint32_t t = 0;
+  for (int i = 0; i < 6; i++, t += 5000) b.feed(4205, t);      // charging, latched
+  TEST_ASSERT_TRUE(b.usbPowered());
+  int taper[] = {4198, 4188, 4176, 4166, 4158, 4150, 4146, 4143, 4141, 4140};   // charger terminates
+  for (int i = 0; i < 10; i++, t += 5000) b.feed(taper[i], t);
+  for (int i = 0; i < 120; i++, t += 5000) b.feed(4140 + (i % 3), t);   // 10 min resting on USB
+  TEST_ASSERT_TRUE(b.usbPowered());      // still plugged in the whole time
+}
+
 void test_log_ring_records_and_wraps() {
   BatteryMonitor b;
   for (int i = 0; i < BATT_LOG_N + 10; i++) b.feed(3700 + i, (uint32_t)(i + 1) * 5000);
@@ -264,6 +301,8 @@ void test_log_ring_records_and_wraps() {
 
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_flat_rule_never_latches_below_the_off_threshold);
+  RUN_TEST(test_usb_latch_survives_charge_termination_into_dead_band);
   RUN_TEST(test_log_ring_records_and_wraps);
   RUN_TEST(test_no_cell_is_inert);
   RUN_TEST(test_unplugging_cell_recovers_from_low);

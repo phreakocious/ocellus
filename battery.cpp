@@ -6,7 +6,7 @@ void BatteryMonitor::feed(int mv, uint32_t nowMs) {
   logTotal++;                                                    // step rules actually compared
   if (mv < BATT_NO_CELL_MV) {            // no cell (USB-powered bench board): reset to inert
     st = BATT_NORMAL; ema = 0; cutRun = 0; entryPulse = false; usb = false;
-    chg = false; prevMv = 0; slopeMs = 0; slopeArmed = false; riseRun = 0;   // a floating divider jumps hundreds of mV; keep the step detector inert too
+    chg = false; prevMv = 0; slopeMs = 0; slopeArmed = false; riseRun = 0; flatRun = 0;   // a floating divider jumps hundreds of mV; keep the step detector inert too
     return;
   }
   ema = ema ? (ema * 3 + mv) / 4 : mv;
@@ -48,7 +48,7 @@ void BatteryMonitor::feed(int mv, uint32_t nowMs) {
   // self-heals), and a usb latch must not be SAGGING (float is flat; sustained sag = unplugged --
   // this is the path that catches a soft unplug from full float, where the taper current is too
   // small to make a 40mV step).
-  if (!slopeArmed || stepped) { slopeMv = ema; slopeMs = nowMs; slopeArmed = true; riseRun = 0; }
+  if (!slopeArmed || stepped) { slopeMv = ema; slopeMs = nowMs; slopeArmed = true; riseRun = 0; flatRun = 0; }
   else if (nowMs - slopeMs >= BATT_CHG_HOLD_MS) {
     int d = ema - slopeMv;
     if (chg && d < BATT_CHG_HOLD_MV) chg = false;
@@ -62,6 +62,15 @@ void BatteryMonitor::feed(int mv, uint32_t nowMs) {
       if (d >= BATT_RISE_MV) { if (++riseRun >= BATT_RISE_WINDOWS) chg = true; }
       else riseRun = 0;
     } else riseRun = 0;
+    // Charge-termination re-entry: the ONLY path back once a terminated charger has parked the
+    // cell inside the dead band. A held cell stays flat; an unpowered one falls under our own
+    // load. Sets the LATCH (not chg) -- chg would self-heal straight back off, since its hold
+    // rule demands a CLIMB and a floated cell does not climb. The >= BATT_USB_OFF_MV guard is
+    // load-bearing, not a tuning knob: below it the hysteresis rule clears the latch 5s later and
+    // the two rules flap against each other forever. See BATT_FLAT_MV for the numbers.
+    if (!usb && !chg && ema >= BATT_USB_OFF_MV && d > -BATT_FLAT_MV) {
+      if (++flatRun >= BATT_FLAT_WINDOWS) usb = true;
+    } else flatRun = 0;
     slopeMv = ema; slopeMs = nowMs;
   }
   if (usb) chg = false;

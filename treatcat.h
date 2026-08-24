@@ -22,6 +22,6 @@ void treatcatOnEnter();
 // Returns false if the line is none of the three.
 bool treatcatPetCmd(const char* line, char* out, unsigned outLen);
 
-// Atomic tap mailbox: the button task packs (1u<<31)|(x<<12)|y (x,y in 0..239); renderTreatcat
+// Atomic tap mailbox: the sensor task packs (1u<<31)|(x<<12)|y (x,y in 0..239); renderTreatcat
 // reads-and-clears it. A single aligned 32-bit word -> torn-free across tasks/cores.
 extern volatile uint32_t gTreatTap;

@@ -91,7 +91,7 @@ static inline bool isAudioMode(uint8_t id) {
 #endif
 }
 
-// Last touch gesture the button task saw, surfaced for the sensor-debug screen. Read touch only from
+// Last touch gesture the sensor task saw, surfaced for the sensor-debug screen. Read touch only from
 // that task (it owns the shared I2C bus); the render loop just reads these flags.
 static volatile int      g_lastGesture   = 0;   // TouchGesture, stored as int for volatile
 static volatile uint32_t g_lastGestureMs = 0;
@@ -146,7 +146,7 @@ static uint32_t gGifNextFrameMs = 0;     // honor the GIF's own per-frame delay
 static int      gGifLoops = 0;           // completed loops of the current clip
 
 // --- Clip hold (spec 2026-08-03): swipe-down pins the current clip/slide -------------------
-// gClipHoldReq is the ONLY field the button task touches, matching gCarouselReq/g_pendingAnim.
+// gClipHoldReq is the ONLY field the sensor task touches, matching gCarouselReq/g_pendingAnim.
 // Everything else here is written from loop() only, so it needs no volatile.
 static volatile bool gClipHoldReq = false;   // swipe-down mailbox; drained in loop()
 static volatile bool gClipNextReq = false;   // tap-to-advance mailbox; drained in loop()
@@ -181,8 +181,8 @@ void triggerRareEvent(int which);   // defined after the EyeEvent enum; bench tr
 // Waveshare-only: it is the only board with a touch panel. The S3-Zero's encoder already does
 // this job with stepFavorite().
 static Carousel gCarousel;
-static volatile bool gCarouselOpen  = false;   // read by buttonReadTask to suppress the legacy swipe handlers
-static volatile bool gCarouselReq = false;   // swipe-up latch, set in the button task, drained in loop()
+static volatile bool gCarouselOpen  = false;   // read by sensorReadTask to suppress the legacy swipe handlers
+static volatile bool gCarouselReq = false;   // swipe-up latch, set in the sensor task, drained in loop()
 static uint32_t gCarouselIdleMs = 0;      // millis of the last MOVEMENT (down or coasting); the strip hides 2s after it goes still
 static uint32_t gCarouselDownMs = 0;      // when the CURRENT continuous finger-down began
 static uint32_t gCarouselTickMs = 0;      // for the dt handed to Carousel::tick
@@ -465,6 +465,36 @@ uint32_t nextFrameTime = 0;
 
 volatile bool isJittering = false;
 volatile uint32_t jitterEndTime = 0;
+
+// Motion gestures. Flag-only from sensorReadTask (it outranks loop(); touching gfx/SPI there
+// corrupts the driver heap), consumed in loop(). Packed like gTreatTap so one word carries it all.
+volatile uint32_t g_tapEvent = 0;    // (1<<31) | axis<<4 | negative<<3 | num ; 0 = none pending
+volatile bool     g_shakeReq = false;
+volatile uint32_t g_disturbGen = 0;
+// TEMP INSTRUMENTATION -- REVERT ME: why do side taps appear to do nothing?
+volatile int8_t  g_dbgTapDx = 0, g_dbgTapDy = 0;   // last TapDir applyEyeTap computed
+volatile int16_t g_dbgTapTarX = -1, g_dbgTapTarY = -1;  // the target it set
+volatile uint16_t g_dbgTapDirN = 0, g_dbgTapStartleN = 0;  // times each branch ran  // bumped per shake; effects compare against their own copy
+
+// Cable-free troubleshooting for the sensor debug screen (id 42, see renderSensorDebug) -- the CH343
+// bridge on this bench drops the whole USB bus intermittently, so these must be readable with no
+// serial link. Plain cumulative counts written where the events already happen in sensorReadTask;
+// that stays flag-only in spirit (no gfx/SPI touched to maintain them).
+volatile uint8_t  g_lastTapRaw     = 0;  // last raw TAP_STATUS byte (imu.cpp rd(0x59)); 0 = none yet
+volatile uint32_t g_lastTapRawMs   = 0;  // millis() when g_lastTapRaw was last updated
+volatile uint32_t g_shakeCount     = 0;  // cumulative shakeUpdate() fires
+volatile uint32_t g_accelFailCount = 0;  // cumulative imuReadAccel() failures seen by sensorReadTask;
+                                          // esp_light_sleep_start() stalls the other core, and this
+                                          // task is unpinned, so it can be mid-I2C when the nap hits --
+                                          // this turns that from speculation into a number
+volatile uint32_t g_gyroFailCount  = 0;  // same, for imuReadGyro(). Added because the gyro had NO
+                                          // failure counter at all while its reads still ran in
+                                          // loop(): a failed read there just skipped the frame's
+                                          // torque, so "gyro barely works" was unfalsifiable --
+                                          // indistinguishable from a tuning problem. Now it is a
+                                          // number too. Nonzero here means the bus, not the maths.
+
+constexpr float ACCEL_COUNTS_PER_G = 8192.0f;    // QMI8658 CTRL2 = +/-4g
 
 // --- SECRET MODES & MATRIX LOGIC ---
 struct MatrixColumn { int y, speed; uint32_t lastUpdate; };
@@ -947,7 +977,9 @@ void onAnimEnter(uint8_t id) {
   clipHoldClear();   // a hold must never outlive its mode (esp. the global auto-cycle gate)
   gQrDirty = true;   // any mode entry invalidates the QR flush skip (the FB holds the prior mode's pixels)
   ensureRadio(isAudioMode(id));
-  imuGyroEnable(animWantsGyro(id));
+  // NO imuGyroEnable() here: onAnimEnter runs in loop(), and that call writes CTRL7 over I2C --
+  // a second task on the bus, which is the panic this whole snapshot scheme exists to remove.
+  // sensorReadTask watches animWantsGyro(currentAnimId) itself and owns the enable/disable.
 #if OCELLUS_AUDIO
   if (isAudioMode(id)) {                          // reset the duty-cycle timers to entry time so the
     uint32_t t = millis();                        // first listen window runs a full LISTEN_MS
@@ -1069,12 +1101,65 @@ static void encoderBegin() {}
 static void encoderPoll() {}
 #endif
 
-// separate task, higher prio than loop(): the 20MHz framebuffer flush takes ~50ms/frame and would otherwise starve button polling
+// separate task, higher prio than loop(): the 20MHz framebuffer flush takes ~50ms/frame and would
+// otherwise starve button polling.
+//
+// It drives NO I2C, and that separation is the whole point. A wedged I2C transaction blocks its
+// caller for a FIXED ~1.27s that Wire.setTimeOut() does not bound (see CLAUDE.md) -- and while
+// touch and the IMU obviously go deaf for that window, the button does not need the bus at all and
+// used to die with it. Worse than a delay: a 1.27s gap between button.tick() calls does not merely
+// postpone a press, it corrupts OneButton's 600ms long-press and double-click timing outright.
+// The bus now belongs to sensorReadTask; this one just polls two GPIOs.
 void buttonReadTask(void *pvParameters) {
   while (true) {
     button.tick();
     encoderPoll();                             // S3-Zero rotary encoder; no-op elsewhere
-    TouchGesture tg = touchPoll();             // Waveshare touch; TOUCH_NONE elsewhere
+    vTaskDelay(10 / portTICK_PERIOD_MS);
+  }
+}
+
+#if defined(BOARD_WAVESHARE_128)
+// SOLE OWNER OF Wire (see imu.h). Everything that touches I2C -- CST816S gestures and the whole
+// QMI8658 tap/accel/gyro lifecycle -- runs here and nowhere else. Ship board only: the other three
+// targets have neither touch nor IMU, so the task simply isn't created there.
+// Every write below is flag-only for the same reason it always was: this outranks loop(), and the
+// IDF SPI master is not thread-safe per device.
+void sensorReadTask(void *pvParameters) {
+  while (true) {
+    TouchGesture tg = touchPoll();             // Waveshare touch; TOUCH_NONE when touchPresent is false
+    // Motion gestures: sample every other tick (~20ms, 50Hz -- the task's own tick is 10ms, see
+    // vTaskDelay below). One extra I2C read, ~320us, ~3% of a tick.
+    static bool tock = false;
+    static ShakeDetector shaker;
+    static MotionDetector mover;
+    tock = !tock;
+    if (tock && imuPresent) {
+      ImuTap tp; uint8_t rawTap;
+      if (imuTapPoll(&tp, &rawTap)) {             // tap wins ties: it carries an axis AND a direction
+        g_tapEvent = (1u << 31) | ((uint32_t)tp.axis << 4) | ((uint32_t)tp.negative << 3) | tp.num;
+        g_lastTapRaw = rawTap; g_lastTapRawMs = millis();   // feeds the sensor-debug readout below
+        shakeSuppress(shaker, millis(), 500);    // a tap IS a spike; do not let it also fire shake
+        lastInteractionTime = millis();
+      }
+      int16_t ax, ay, az;
+      if (imuReadAccel(&ax, &ay, &az)) {
+        float gx = (float)ax / ACCEL_COUNTS_PER_G, gy = (float)ay / ACCEL_COUNTS_PER_G,
+              gz = (float)az / ACCEL_COUNTS_PER_G;
+        float mag = sqrtf(gx*gx + gy*gy + gz*gz);
+        if (shakeUpdate(shaker, mag, millis())) { g_shakeReq = true; lastInteractionTime = millis(); g_shakeCount++; }
+        if (motionUpdate(mover, gx, gy, gz))    lastInteractionTime = millis();
+      } else {
+        g_accelFailCount++;
+      }
+      // The gyro's WHOLE lifecycle lives here -- enable, sample, disable -- because this task owns
+      // Wire (see imu.h). onAnimEnter() used to flip CTRL7 from loop(); that was a second task on
+      // the bus and it survived the first cut of this fix. Edge-triggered off the mode so it stays
+      // one register write per change, not one per tick.
+      static bool gyroOn = false;
+      const bool wantGyro = animWantsGyro(currentAnimId);
+      if (wantGyro != gyroOn) { gyroOn = wantGyro; imuGyroEnable(wantGyro); }
+      if (wantGyro) { int16_t gx, gy, gz; if (!imuReadGyro(&gx, &gy, &gz)) g_gyroFailCount++; }
+    }
     if (tg != TOUCH_NONE) { g_lastGesture = (int)tg; g_lastGestureMs = millis(); }  // for the sensor-debug screen
     switch (tg) {
       case TOUCH_SWIPE_UP:
@@ -1118,6 +1203,7 @@ void buttonReadTask(void *pvParameters) {
     vTaskDelay(10 / portTICK_PERIOD_MS);
   }
 }
+#endif  // BOARD_WAVESHARE_128
 
 // Backlight PWM on the RTC 8MHz oscillator, NOT the APB clock that Arduino's analogWrite() uses.
 // Light sleep gates APB, which froze LEDC mid-duty for the whole ~14ms frame gap: the pad held whatever
@@ -1862,8 +1948,9 @@ void setup() {
   gSbHueSlew.ratePerS = SB_HUE_SLEW_PER_S;   // SB wheel chases the console's real hue (see audio.h)
 #endif
   imuBegin();   // QMI8658 accel for auto-flip (Waveshare board); no-op / imuPresent=false elsewhere
-  // onAnimEnter above ran before the IMU was up, so its imuGyroEnable no-opped (imuPresent still
-  // false) and imuBegin() came up accel-only -- re-apply the boot mode's gyro decision.
+  // imuBegin() comes up accel-only, so apply the boot mode's gyro decision here. Direct call is
+  // safe: sensorReadTask isn't started yet. It re-asserts this on its first tick anyway (its
+  // gyroOn latch starts false), so this only matters for the splash window before the task runs.
   imuGyroEnable(animWantsGyro(currentAnimId));
   touchBegin();  // CST816S gestures (Waveshare board); no-op / touchPresent=false elsewhere
   encoderBegin();  // EC11 quadrature ISRs (S3-Zero); no-op elsewhere
@@ -1871,10 +1958,17 @@ void setup() {
   // Seed the panel rotation from gravity before anything is drawn. applyConfig() deliberately skips
   // rotation when an IMU is present (the IMU owns it), but the auto-flip only runs from loop() --
   // so setup()'s boot splash used to render at rotation 0 no matter how the unit was being held, and
-  // powering on upside down gave an upside-down name reveal for the splash's whole ~9.3s. imuBegin()
-  // has already waited for reset-done and flushed the invalid startup samples, so this reads clean.
-  // Placed before the button task starts so it cannot race touchPoll() on the shared I2C bus.
-  if (imuPresent) setPanelRotation(imuRotation());
+  // powering on upside down gave an upside-down name reveal for the splash's whole ~9.3s. imuBegin()'s
+  // own flush (3 reads, 10ms apart) happens BEFORE imuTapBegin() toggles CTRL7 aEN off/on to configure
+  // the tap engine, so it doesn't cover this read -- what makes THIS read clean is imuTapBegin()
+  // re-enabling accel and then touchBegin() below spending delay(10)+delay(50) before its own first
+  // read, ~15 samples at 250Hz between the re-enable and here.
+  // Placed before sensorReadTask starts so it cannot race touchPoll() on the shared I2C bus.
+  // Direct read, deliberately: imuRotation() now consumes the published snapshot, and the newest one
+  // is imuBegin()'s startup flush -- taken BEFORE imuTapBegin() toggled CTRL7, which is the stale
+  // sample this whole comment block exists to avoid. Safe to drive Wire from here: sensorReadTask,
+  // which will own it, is created below.
+  if (imuPresent) { int16_t ax, ay, az; imuReadAccel(&ax, &ay, &az); setPanelRotation(imuRotation()); }
 
   button.setClickMs(600); button.setDebounceMs(80);
   button.attachClick(singleClick); button.attachDoubleClick(doubleClick);
@@ -1887,7 +1981,13 @@ void setup() {
   // it can latch here (gPowerOffReq, g_pendingAnim, gCarouselReq) are all consumed by loop() right
   // after, so a press during the splash acts the moment it ends rather than being lost.
   // ponytail: no abort flag -- that means the splash still runs to completion, it just isn't deaf.
-  xTaskCreate(buttonReadTask, "ButtonTask", 4096, NULL, 2, NULL);  // 4KB: touchPoll() runs Wire I2C in this task; the CST816S idle-NAK error path (Wire log_e -> vprintf) overflowed a 2KB stack -> canary panic in audio modes
+  xTaskCreate(buttonReadTask, "ButtonTask", 4096, NULL, 2, NULL);
+#if defined(BOARD_WAVESHARE_128)
+  // Same priority, separate task: see buttonReadTask's header for why the bus does not get to
+  // deafen the button. 4KB because the CST816S idle-NAK error path (Wire log_e -> vprintf)
+  // overflowed a 2KB stack -> canary panic in audio modes.
+  xTaskCreate(sensorReadTask, "SensorTask", 4096, NULL, 2, NULL);
+#endif
 
   if (coldBoot && gConfig.nameBootSplash && !gConfig.name.empty()) {            // name reveal only on real power-on, not on every wake
     std::string s = gConfig.bootSplashStyle;
@@ -2222,6 +2322,8 @@ static void renderBoids() {
             random(-100, 101) / 100.0f, random(-100, 101) / 100.0f };
     seeded = true;
   }
+  static uint32_t boidsGen = 0;
+  if (boidsGen != g_disturbGen) { boidsGen = g_disturbGen; seeded = false; }
   fadeFrameHalf();                               // 50%/frame decay, truncates to true black
   for (int i = 0; i < BOID_N; i++) {
     Boid& b = gBoids[i];
@@ -2718,7 +2820,6 @@ static void renderSwirl(uint32_t now) {
 // distinguish a shallow, face-up tilt from a strong orientation change. Everything goes through
 // screenGravity(), so debug and animations can never drift apart.
 constexpr int8_t ACCEL_X_SIGN = -1, ACCEL_Y_SIGN = 1;
-constexpr float ACCEL_COUNTS_PER_G = 8192.0f;    // QMI8658 CTRL2 = +/-4g
 constexpr float GYRO_RAD_PER_COUNT = 0.000273f;  // CTRL3 = +/-512dps: 64 LSB per deg/s
 static inline void screenGravity(int16_t ax, int16_t ay, float& gx, float& gy) {
   gx = ACCEL_Y_SIGN * (float)ay / ACCEL_COUNTS_PER_G;   // screen-horizontal = accel Y
@@ -2919,7 +3020,7 @@ static void renderGlobe(uint32_t now) {   // dotted lat/lon sphere spinning abou
   lastMs = now; if (dt > 0.2f) dt = 0.2f;
   float morphAmt, tipC = 1.0f, tipS = 0.0f;
   int16_t ax, ay, az, gxr, gyr, gzr;
-  if (imuPresent && imuReadAccel(&ax, &ay, &az)) {
+  if (imuPresent && imuLatestAccel(&ax, &ay, &az)) {
     float gx, gy; screenGravity(ax, ay, gx, gy);
     if (gAppliedRot == 2) { gx = -gx; gy = -gy; }            // entry-seeded frame; rotation 2 negates both screen axes
     gvx += (gx - gvx)*0.06f; gvy += (gy - gvy)*0.06f;        // one low-pass serves both the swell and the tip
@@ -2931,7 +3032,7 @@ static void renderGlobe(uint32_t now) {   // dotted lat/lon sphere spinning abou
     // screenGravity's +y-down convention -- documented for the axes, never for the sign until now.
     float w = aclf(m*3.0f, 0.0f, 1.0f);
     if (m > 0.01f) { float beta = atan2f(-gvx, gvy)*w; tipC = cosf(beta); tipS = sinf(beta); }
-    float target = GLOBE_IDLE_OMEGA + (imuReadGyro(&gxr, &gyr, &gzr) ? GYRO_RAD_PER_COUNT*(float)gzr : 0.0f);
+    float target = GLOBE_IDLE_OMEGA + (imuLatestGyro(&gxr, &gyr, &gzr) ? GYRO_RAD_PER_COUNT*(float)gzr : 0.0f);
     omega += (target - omega)*0.05f;                         // ~0.6 s to spin up on a flick, the same to coast back
   } else {
     float mb = sinf(wrapAngle(t*0.00013f)); if (mb < 0) mb = 0; morphAmt = mb*mb*mb;   // 0 most of the time, swells in bursts
@@ -3580,6 +3681,8 @@ void renderEffect(int effect, uint32_t now) {
         static struct Star { uint8_t ang; uint16_t r; uint8_t spd; } st[48];
         static bool sinit = false;
         if (!sinit) { for (auto& s : st) { s.ang = random(256); s.r = random(120); s.spd = random(2, 6); } sinit = true; }
+        static uint32_t starGen = 0;
+        if (starGen != g_disturbGen) { starGen = g_disturbGen; sinit = false; }
         for (auto& s : st) {
           uint16_t pr = s.r;
           s.r += s.spd + s.r / 24;                                 // accelerate outward -> perspective
@@ -3597,6 +3700,8 @@ void renderEffect(int effect, uint32_t now) {
         static int16_t hist[TRAIL][NP * 2];                        // static -> zero-init; first few frames converge from origin
         static int hp = 0; static bool minit = false;
         if (!minit) { for (int i = 0; i < NP; i++) { px[i] = random(240); py[i] = random(240); vx[i] = random(2, 5) * (random(2) ? 1 : -1); vy[i] = random(2, 5) * (random(2) ? 1 : -1); } minit = true; }
+        static uint32_t mystifyGen = 0;
+        if (mystifyGen != g_disturbGen) { mystifyGen = g_disturbGen; minit = false; }
         const int R = 118;
         for (int i = 0; i < NP; i++) {
           px[i] += vx[i]; py[i] += vy[i];
@@ -3660,6 +3765,8 @@ void renderEffect(int effect, uint32_t now) {
       case 15: { // PIPES: MS-screensaver pipes crawl and accumulate, then wipe and restart when the screen fills
         constexpr int CELL = 12, TUBE = 8, RIM = 114;              // RIM: round rim inset by the tube half-width
         static int hx, hy, dir, seg, col; static bool started = false;
+        static uint32_t pipesGen = 0;
+        if (pipesGen != g_disturbGen) { pipesGen = g_disturbGen; g_pipesReset = true; }
         if (g_pipesReset || !started) { canvas->fillScreen(BLACK); hx = 120; hy = 120; dir = random(4); seg = 0; col = random(256); started = true; g_pipesReset = false; }
         const int dx[4] = {0, 1, 0, -1}, dy[4] = {-1, 0, 1, 0};
         auto outside = [](int x, int y){ int a = x-120, b = y-120; return a*a + b*b > RIM*RIM; };
@@ -3691,30 +3798,16 @@ void renderEffect(int effect, uint32_t now) {
       case 17: renderFluid(now); break;   // id 30: tilt-driven liquid
 
       case 18: { // YIN-YANG (id 31): 1-bit nekojiru sprite, inverse-rotated per pixel.
-        // Flywheel, in Q8 fixed point (256 sub-steps per LUT index). Gyro-Z is rotation about the
-        // panel normal -- literally "someone twisted the disc". Friction decays omega toward a
-        // nonzero IDLE, not toward zero: with no IMU (every board but the Waveshare) gz stays 0,
-        // omega sits at IDLE, and this is exactly the reference sketch's constant spin -- so one
-        // code path covers the toy and the three boards that can't be tilted.
-        //
-        // IDLE takes the SIGN of the current spin, so the coast carries on whichever way it was
-        // already going. Decaying toward a fixed +IDLE instead would drag a counter-clockwise spin
-        // back through zero and reverse it -- the disc visibly stopping and turning around, which
-        // is not what a flywheel does. omega is never pushed toward zero, only away from it, so the
-        // sign can't chatter at the crossing.
-        static constexpr int YY_TORQUE_K   = 3;    // gyro counts -> Q8 omega, as (gz * K) >> 6
-        static constexpr int YY_IDLE       = 128;  // Q8 omega at rest: ~8 s/rev at 60 fps
-        static constexpr int YY_DAMP_SHIFT = 6;    // friction time constant ~64 frames (~1 s)
-        static constexpr int YY_OMEGA_MAX  = 8000; // ~31 LUT idx/frame; past this the spin aliases into strobing
+        // Flywheel, in Q8 fixed point (256 sub-steps per LUT index). The step itself lives in
+        // motion.h -- steady state is the whole behaviour here and main.cpp cannot be tested.
         static int32_t omega = YY_IDLE, angleQ = 0;
 
         int16_t gxr, gyr, gzr;
-        if (imuPresent && imuReadGyro(&gxr, &gyr, &gzr)) omega += ((int32_t)gzr * YY_TORQUE_K) >> 6;
-        const int32_t idle = (omega < 0) ? -YY_IDLE : YY_IDLE;   // coast keeps its direction
-        omega += (idle - omega) >> YY_DAMP_SHIFT;
-        omega = constrain(omega, -YY_OMEGA_MAX, YY_OMEGA_MAX);
+        const bool haveGyro = imuPresent && imuLatestGyro(&gxr, &gyr, &gzr);
+        omega = yyFlywheelStep(omega, haveGyro ? gzr : 0, haveGyro);
         // ponytail: frame-ticked, not time-ticked -- non-audio modes are fps-capped, so frames are
-        // even enough. If maxFps ever changes the spin speed noticeably, scale by the frame delta.
+        // even enough. Boards do differ by ~3% here (measured 30.0-31.1 fps), far below the spread
+        // the uncorrected gyro bias used to cause. Scale by the frame delta if that ever matters.
         angleQ += omega;
 
         const int ang = (angleQ >> 8) & 0xFF;
@@ -4296,7 +4389,7 @@ void resetFluid() {
   fluid::init(fluidSim, 60, millis());   // fill %; was 40, more fluid requested (TODO)
   int16_t ax, ay, az;
   float gx, gy;
-  if (imuPresent && imuReadAccel(&ax, &ay, &az)) {   // seed the pool at true down so a tilted
+  if (imuPresent && imuLatestAccel(&ax, &ay, &az)) {   // seed the pool at true down so a tilted
     screenGravity(ax, ay, gx, gy);                    // mode entry doesn't slosh over from screen-down
     if (gx * gx + gy * gy >= fluid::DIRECT_TILT_G * fluid::DIRECT_TILT_G)
       fluidSim.angle = fluidSim.targetAngle = fluidSim.pendingAngle = atan2f(gy, gx);
@@ -4307,10 +4400,10 @@ void resetFluid() {
 void renderFluid(uint32_t now) {
   float gx = 0, gy = 0, stir = 0;           // zero on IMU read failure: step() keeps the last target
   int16_t ax, ay, az;
-  if (imuPresent && imuReadAccel(&ax, &ay, &az)) {
+  if (imuPresent && imuLatestAccel(&ax, &ay, &az)) {
     screenGravity(ax, ay, gx, gy);           // shared accel->screen-gravity mapping
     int16_t gxr, gyr, gzr;
-    if (imuReadGyro(&gxr, &gyr, &gzr)) stir = GYRO_RAD_PER_COUNT * (float)gzr;   // gyro-Z = spin about normal
+    if (imuLatestGyro(&gxr, &gyr, &gzr)) stir = GYRO_RAD_PER_COUNT * (float)gzr;   // gyro-Z = spin about normal
   }
 
   float dt = fluidLastMs ? (float)(now - fluidLastMs) * 0.001f : 0.0f;
@@ -4422,8 +4515,8 @@ static const char* compass8(float gx, float gy) {
 }
 void renderSensorDebug(uint32_t now) {
   int16_t ax = 0, ay = 0, az = 0, gyx = 0, gyy = 0, gyz = 0;
-  bool haveA = imuPresent && imuReadAccel(&ax, &ay, &az);
-  if (imuPresent) imuReadGyro(&gyx, &gyy, &gyz);
+  bool haveA = imuPresent && imuLatestAccel(&ax, &ay, &az);
+  if (imuPresent) imuLatestGyro(&gyx, &gyy, &gyz);
   float gx = 0, gy = 1;
   if (haveA) screenGravity(ax, ay, gx, gy);   // the exact vector renderFluid feeds the sim
 
@@ -4464,6 +4557,18 @@ void renderSensorDebug(uint32_t now) {
           : t == TOUCH_SWIPE_UP ? "swipeU" : t == TOUCH_SWIPE_DOWN ? "swipeD" : "-";
   }
   DBG_LINE(lo, "tch %s  %s", touchPresent ? "ok" : "none", gname);
+  // "F a<n> g<n>" = cumulative I2C read failures, accel / gyro. Both should sit at 0; anything
+  // climbing means the bus, not the sensor maths. Kept on one row -- the panel fits ~26 chars.
+  DBG_LINE(lo, "tap %02X %lus  shk %lu  F a%lu g%lu", (unsigned)g_lastTapRaw,
+           (unsigned long)((now - g_lastTapRawMs) / 1000), (unsigned long)g_shakeCount,
+           (unsigned long)g_accelFailCount, (unsigned long)g_gyroFailCount);
+  DBG_LINE(lo, " d %+d,%+d tar %d,%d", (int)g_dbgTapDx, (int)g_dbgTapDy,
+           (int)g_dbgTapTarX, (int)g_dbgTapTarY);                      // TEMP INSTRUMENTATION -- REVERT ME
+  DBG_LINE(lo, " dir%u stl%u st%d cur%d,%d", (unsigned)g_dbgTapDirN,
+           (unsigned)g_dbgTapStartleN, (int)eyeState, (int)curX, (int)curY);   // TEMP
+  { extern volatile uint32_t g_dbgPolls, g_dbgValid, g_dbgFire, g_dbgStuck, g_dbgRdFail;   // TEMP
+    DBG_LINE(lo, " p%lu v%lu f%lu stk%lu rf%lu", (unsigned long)g_dbgPolls, (unsigned long)g_dbgValid,
+             (unsigned long)g_dbgFire, (unsigned long)g_dbgStuck, (unsigned long)g_dbgRdFail); }
   #undef DBG_LINE
 }
 
@@ -5032,7 +5137,12 @@ void renderEcho(uint32_t now) {
 // mode's power. That makes "slow mode" and "short battery" the same finding, not two.
 // Indexed by id: ANIM_COUNT is an id BOUND, which is wrong for membership but exactly right for a
 // table stride. ~1.3 KB of internal RAM, never freed.
-struct ProfSlot { uint32_t frames, rSum, fSum, rMax, fMax, wallMs; };
+// rSum/fSum are 64-bit on purpose: as uint32 they hold 4295 s of summed time, which a 30 fps mode
+// left running reaches in ~4 h -- and then the profdump avg/duty columns silently report the
+// wrapped remainder, not an average. Measured 2026-08-17: three boards up 12-21 h all reported
+// ~1.1-1.6 ms render/flush on modes the live [prof] line showed at 10.6/14.2 ms. wallMs is fine
+// as uint32 (49.7 days); frames at 30 fps is fine for 4.5 years.
+struct ProfSlot { uint32_t frames, rMax, fMax, wallMs; uint64_t rSum, fSum; };
 static ProfSlot gProf[ANIM_COUNT];
 
 static void profTick(uint8_t id, uint32_t renderUs, uint32_t flushUs) {
@@ -5066,6 +5176,38 @@ static void profTick(uint8_t id, uint32_t renderUs, uint32_t flushUs) {
                        id, (unsigned long)n, (unsigned long)(rSum / n), (unsigned long)rMax,
                        (unsigned long)(fSum / n), (unsigned long)fMax,
                        (unsigned long)(pkt - winPkt), (unsigned long)ESP.getFreeHeap());
+#if defined(BOARD_WAVESHARE_128)
+  // TEMP INSTRUMENTATION -- REVERT ME. Rides profTick's existing 1s window so it needs no second timer.
+  // Read it against what your finger did: polls/s should be ~50 (sensorReadTask's 20ms tap cadence) and
+  // gapmax ~20ms. gapmax >> 20 means the poller is being starved -- the nap. valid/fire below the number
+  // of taps you actually made means the chip never reported them -- the threshold.
+  { extern volatile uint32_t g_dbgPolls, g_dbgValid, g_dbgFire, g_dbgStuck, g_dbgRdFail, g_dbgGapMax;
+    static uint32_t pP = 0, pV = 0, pF = 0, pS = 0, pR = 0;
+    // gyrofail is CUMULATIVE, not per-second like the rest: a read failure is rare enough that a
+    // per-second delta would read 0 forever and hide a slow drip.
+    // gbias is the captured gyro zero-rate offset (raw counts, 64/dps), '-' until a rest window is
+    // accepted and '.' while the gyro is off for this mode. It is per chip and it is what makes two
+    // untouched boards spin at different rates if left uncorrected -- so it belongs where all three
+    // units can be compared at once, on the wire, not on a screen you can only read one of.
+    int16_t bx, by, bz; const bool haveBias = imuGyroBias(&bx, &by, &bz);
+    char biasBuf[16];
+    if (!animWantsGyro(currentAnimId)) snprintf(biasBuf, sizeof biasBuf, ".");
+    else if (!haveBias)                snprintf(biasBuf, sizeof biasBuf, "-");
+    else                               snprintf(biasBuf, sizeof biasBuf, "%d", (int)bz);
+    // soc is the SoC's internal die temperature, NOT ambient and NOT the QMI8658's -- the sensor's
+    // own 0x33/0x34 registers would be an I2C read, and loop() is forbidden the bus (single-owner
+    // rule). It is here as a THERMAL PROXY for the ~1.27s I2C stall hunt: self-heating plus ambient
+    // is what a marginal bus would track, and it costs no bus traffic to sample. Absolute accuracy
+    // is poor (the S3 sensor is uncalibrated, several degrees off); only the TREND is meaningful,
+    // and only compared against the same board's own earlier readings, never across units.
+    Serial.printf("[tap] polls %lu/s  gapmax %lu ms  valid %lu  fire %lu  stuck %lu  rdfail %lu  gyrofail %lu  gbias %s  soc %.1fC\n",
+                  (unsigned long)(g_dbgPolls - pP), (unsigned long)g_dbgGapMax,
+                  (unsigned long)(g_dbgValid - pV), (unsigned long)(g_dbgFire - pF),
+                  (unsigned long)(g_dbgStuck - pS), (unsigned long)(g_dbgRdFail - pR),
+                  (unsigned long)g_gyroFailCount, biasBuf, temperatureRead());
+    pP = g_dbgPolls; pV = g_dbgValid; pF = g_dbgFire; pS = g_dbgStuck; pR = g_dbgRdFail;
+    g_dbgGapMax = 0; }
+#endif
   winStart = now; winPkt = pkt; rSum = fSum = rMax = fMax = n = 0;
 }
 
@@ -5166,7 +5308,7 @@ static void carouselOverlay() {
 
 // Drives the model from the live touch snapshot. Drawing is separate (carouselOverlay).
 static void carouselUpdate(uint32_t now) {
-  if (gCarouselReq) {                      // swipe-up latch from the button task
+  if (gCarouselReq) {                      // swipe-up latch from the sensor task
     gCarouselReq = false;
     if (!gCarouselOpen) {
       // MALLOC_CAP_INTERNAL, not plain malloc: this board has PSRAM and the IDF prefers it for any
@@ -5274,6 +5416,34 @@ static bool clipPipDraw() {
     canvas->fillTriangle(PIP_X + 14, PIP_Y + 3, PIP_X + 14, PIP_Y + 17, PIP_X + 28, PIP_Y + 10, fg);
   }
   return true;
+}
+
+// Tap reaction for the eye modes. Axis 3 is the glass or the back -- there is no direction to look,
+// so it startles. Axes 1/2 carry a direction, so the eye snaps that way and holds briefly.
+// tapScreenDir has ALREADY normalized for panel rotation; do not flip anything again here.
+static void applyEyeTap(const ImuTap& t, uint32_t now) {
+  TapDir d = tapScreenDir(t, gAppliedRot);
+  g_dbgTapDx = (int8_t)d.dx; g_dbgTapDy = (int8_t)d.dy;   // TEMP INSTRUMENTATION -- REVERT ME
+  if (d.dx == 0 && d.dy == 0) {                      // face or back: startle
+    g_dbgTapStartleN++;                              // TEMP
+    eyeBlinkRequest = true;
+    isJittering = true; jitterEndTime = now + 220;   // shorter than the shake glitch: a flinch
+    return;
+  }
+  tarX = 120.0f + d.dx * 75.0f;                      // 75, matching the deliberate side-eye's own excursion:
+  tarY = 120.0f + d.dy * 75.0f;                      // 62 sat INSIDE the idle wander range (curX +/- 35), so a
+                                                     // correct glance was indistinguishable from ordinary wandering
+  snapSpeed = 40.0f * moodSpeedPct() / 100.0f;        // mirror the side-eye snap; MOVING reads this at line ~4083
+  if (snapSpeed < 24.0f) snapSpeed = 24.0f;
+  sideEye = true;                                     // borrow the side-eye's whole vocabulary -- narrowed lids and
+                                                      // moodSideEyePauseMs() on arrival -- so the glance LINGERS and
+                                                      // reads as "it noticed you" instead of one more wander step
+  isJittering = false;                                // tap wins a same-iteration collision with shake: renderEye's
+                                                       // dispatch checks isJittering ABOVE eyeState == MOVING, so a
+                                                       // stale jitter would otherwise hide this glance for 500ms
+  eyeState = MOVING;
+  g_dbgTapDirN++; g_dbgTapTarX = (int16_t)tarX; g_dbgTapTarY = (int16_t)tarY;   // TEMP
+  stateEndTime = now + 800;                           // deadline to arrive; the post-arrival dwell comes from moodPauseMs()
 }
 
 void loop() {
@@ -5385,6 +5555,23 @@ void loop() {
   // its first line lands. The panel self-refreshes from GRAM, so the image simply holds. Placed
   // after drainTap: a save mid-audio-mode must not let the tap ring (~366ms) overrun.
   if (gCfgSetMs && millis() - gCfgSetMs < 250) { delay(1); return; }
+  if (g_shakeReq) {                       // shake: eye glitch, or a per-mode disturb
+    g_shakeReq = false;
+    if (currentAnimId < EYE_COUNT) { isJittering = true; jitterEndTime = now + 500; }
+    else g_disturbGen++;                  // effects pick this up where their own state lives
+  }
+  if (g_tapEvent) {                       // tap: axis chooses the reaction
+    uint32_t ev = g_tapEvent; g_tapEvent = 0;
+    ImuTap tp{ (uint8_t)((ev >> 4) & 3), (bool)((ev >> 3) & 1), (uint8_t)(ev & 3) };
+    // TEMP INSTRUMENTATION -- REVERT ME. One line per dispatched tap. `lag` is button-task-to-loop()
+    // latency; `eyeEvent` is the hypothesis the debug screen cannot see -- renderEye dispatches all
+    // eight EV_* branches ABOVE the MOVING machine, so a nonzero eyeEvent here means this glance was
+    // set and then discarded by finishEyeEvent's eyeState = PAUSING without ever being drawn.
+    Serial.printf("[tap] FIRE raw=%02X axis=%u neg=%u num=%u  lag %lu ms  eyeEvent=%d eyeState=%d id=%u\n",
+                  (unsigned)g_lastTapRaw, tp.axis, (unsigned)tp.negative, tp.num,
+                  (unsigned long)(now - g_lastTapRawMs), (int)eyeEvent, (int)eyeState, currentAnimId);
+    if (currentAnimId < EYE_COUNT) applyEyeTap(tp, now);
+  }
   if (imuPresent && isPlayableId(currentAnimId) && animWantsFlip(currentAnimId)) { static uint32_t t=0; if (now-t>=200) { t=now; setPanelRotation(imuRotation()); } }   // accel auto-flip, only for modes with an "up" (see animWantsFlip); the rest hold their entry frame
   if (g_pendingAnim >= 0) {
     currentAnimId = (uint8_t)g_pendingAnim;
