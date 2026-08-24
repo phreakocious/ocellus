@@ -6,6 +6,18 @@
 
 extern bool imuPresent;                 // false if the chip didn't answer (auto-flip then no-ops)
 
+// Shared I2C bus clock. 400 kHz ships; the ~1.27s stall hunt's next experiment runs a board at
+// 100000 for 24h to separate a marginal rise-time / pull-up problem (which would care about the
+// clock) from a driver bug (which would not). Compile-time on purpose: Wire.setClock() belongs to
+// whoever owns the bus, and a runtime knob would need cross-task plumbing to stay inside the
+// single-owner rule below. BOTH imuBegin() and touchBegin() must use this -- touchBegin() runs
+// second and would otherwise silently put the bus back to 400 kHz.
+// It is REPORTED ON THE [tap] LINE because a build flag does NOT change the fw string: without
+// that, an experiment arm and a control are indistinguishable in a log.
+#ifndef OCELLUS_I2C_HZ
+#define OCELLUS_I2C_HZ 400000
+#endif
+
 // ONE TASK MAY DRIVE Wire, AND IT IS sensorReadTask. arduino-esp32's TwoWire marks a repeated-start
 // sequence in two unsynchronized stores -- `nonStop = true` (Wire.cpp:460) then `nonStopTask = ...`
 // (Wire.cpp:462) -- and reads that pair unlocked at Wire.cpp:415. A task switch landing between the

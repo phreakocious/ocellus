@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include "touch.h"
+#include "imu.h"     // OCELLUS_I2C_HZ -- one bus, one clock (touchBegin runs after imuBegin)
 
 bool touchPresent = false;
 int touchLastX = 0, touchLastY = 0;   // defined for every board so the extern resolves; only written on the Waveshare board
@@ -44,7 +45,7 @@ static int rd(uint8_t reg) {
 
 bool touchBegin() {
   Wire.begin(TOUCH_SDA, TOUCH_SCL);   // idempotent -- imuBegin() usually ran first
-  Wire.setClock(400000);
+  Wire.setClock(OCELLUS_I2C_HZ);
   pinMode(TOUCH_RST, OUTPUT);
   digitalWrite(TOUCH_RST, LOW);  delay(10);
   digitalWrite(TOUCH_RST, HIGH); delay(50);   // CST816S needs a moment out of reset before it answers

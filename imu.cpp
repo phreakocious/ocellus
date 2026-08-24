@@ -27,7 +27,7 @@ bool imuBegin() {
   return false;   // IMU only on the Waveshare board; elsewhere SDA/SCL 6/7 are the display CS/RST -- don't claim them
 #else
   Wire.begin(IMU_SDA, IMU_SCL);
-  Wire.setClock(400000);
+  Wire.setClock(OCELLUS_I2C_HZ);
   // DOES NOT FIX THE 1.27s STALL -- kept because a bounded wait is still right, but do not believe
   // it bounds the failure below. sensorReadTask owns I2C and polls tap/touch/accel every 20ms, so a
   // wedged transaction is dead time for the BUTTON, not just the sensor. MEASURED 2026-08-17, one
