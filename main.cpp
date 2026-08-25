@@ -5200,12 +5200,13 @@ static void profTick(uint8_t id, uint32_t renderUs, uint32_t flushUs) {
     // is what a marginal bus would track, and it costs no bus traffic to sample. Absolute accuracy
     // is poor (the S3 sensor is uncalibrated, several degrees off); only the TREND is meaningful,
     // and only compared against the same board's own earlier readings, never across units.
-    Serial.printf("[tap] polls %lu/s  gapmax %lu ms  valid %lu  fire %lu  stuck %lu  rdfail %lu  gyrofail %lu  gbias %s  soc %.1fC  i2c %ukHz\n",
+    Serial.printf("[tap] polls %lu/s  gapmax %lu ms  valid %lu  fire %lu  stuck %lu  rdfail %lu  gyrofail %lu  gbias %s  soc %.1fC  i2c %ukHz  peak %u udm %u\n",
                   (unsigned long)(g_dbgPolls - pP), (unsigned long)g_dbgGapMax,
                   (unsigned long)(g_dbgValid - pV), (unsigned long)(g_dbgFire - pF),
                   (unsigned long)(g_dbgStuck - pS), (unsigned long)(g_dbgRdFail - pR),
                   (unsigned long)g_gyroFailCount, biasBuf, temperatureRead(),
-                  (unsigned)(OCELLUS_I2C_HZ / 1000));
+                  (unsigned)(OCELLUS_I2C_HZ / 1000),
+                  (unsigned)OCELLUS_TAP_PEAK_MG2, (unsigned)OCELLUS_TAP_UDM_MG2);
     pP = g_dbgPolls; pV = g_dbgValid; pF = g_dbgFire; pS = g_dbgStuck; pR = g_dbgRdFail;
     g_dbgGapMax = 0; }
 #endif

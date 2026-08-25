@@ -166,7 +166,7 @@ void imuTapBegin() {
   bool set1Ok = ctrl9Cmd(0x0C);   // CTRL_CMD_CONFIGURE_TAP -- polls CmdDone and ACKs before returning
 
   wr(0x0B, 8); wr(0x0C, 32);   // Alpha 0.0625, Gamma 0.25 (7-bit fraction, x128)
-  cal16(0x0D, 0x00C8);         // PeakMagThr 0.2 g^2 -- QUARTER of the datasheet's 0.8 example, halved twice.
+  cal16(0x0D, OCELLUS_TAP_PEAK_MG2);   // PeakMagThr, default 0.2 g^2 -- QUARTER of the datasheet's 0.8 example, halved twice.
                                // Encoding is 1000 counts per g^2 (the datasheet's 0.8 example is 0x0320).
                                // MEASURED 2026-08-13, serial [tap] telemetry, cased ship board:
                                //   0.8 g^2 -> only hard taps reported at all, soft ones produced no event.
@@ -201,7 +201,7 @@ void imuTapBegin() {
                                // gave 7 and 8 against 6 real strikes. It reports doubles that did not happen.
                                // Also budget for a BACKGROUND event rate: three boards idle on a bench logged
                                // roughly one spurious tap per 4 min with nobody touching them.
-  cal16(0x0F, 0x0064);         // UDMThr 0.1 g^2 -- tracks PeakMagThr at the datasheet's original 0.5 ratio.
+  cal16(0x0F, OCELLUS_TAP_UDM_MG2);    // UDMThr, default 0.1 g^2 -- tracks PeakMagThr at the datasheet's original 0.5 ratio.
                                // "Quiet" has to stay below the peak threshold or the two are incoherent.
   wr(0x12, 0x02);              // CAL4_H = 0x02 marks the second set
   bool set2Ok = ctrl9Cmd(0x0C);

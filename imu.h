@@ -18,6 +18,22 @@ extern bool imuPresent;                 // false if the chip didn't answer (auto
 #define OCELLUS_I2C_HZ 400000
 #endif
 
+// QMI8658 tap thresholds, in units of 0.001 g^2 (the register's own scale). SEPARATE knobs on
+// purpose: 2026-08-18 halved both together (0.2/0.1 -> 0.1/0.05) and sensitivity went DOWN, 92% ->
+// ~40%, which is backwards for PeakMagThr alone -- a lower peak bar is more sensitive. The suspect
+// is UDMThr, the "quiet" level the engine wants around a candidate strike: lowering it makes quiet
+// HARDER to satisfy and rejects more strikes as ambiguous motion. That reading is UNVERIFIED, and
+// verifying it needs UDM held while the peak moves alone, which is why these are two defines and
+// not one ratio. Reverted in f3d9769; defaults below are the shipping values.
+// Both are REPORTED ON THE [tap] LINE: a build flag does not change the fw string, so without it
+// four boards on a threshold ladder are indistinguishable in a log.
+#ifndef OCELLUS_TAP_PEAK_MG2
+#define OCELLUS_TAP_PEAK_MG2 200      // PeakMagThr 0.2 g^2
+#endif
+#ifndef OCELLUS_TAP_UDM_MG2
+#define OCELLUS_TAP_UDM_MG2  100      // UDMThr 0.1 g^2 -- HOLD THIS while moving the peak
+#endif
+
 // ONE TASK MAY DRIVE Wire, AND IT IS sensorReadTask. arduino-esp32's TwoWire marks a repeated-start
 // sequence in two unsynchronized stores -- `nonStop = true` (Wire.cpp:460) then `nonStopTask = ...`
 // (Wire.cpp:462) -- and reads that pair unlocked at Wire.cpp:415. A task switch landing between the
