@@ -364,11 +364,24 @@ OneButton button(BUTTON_PIN, true);
 // ~14ms frame-gap nap (the button is immune only because a press is a level, still held when the 10ms
 // poll resumes). That board is mains-powered in a console, so the ~19% saving buys it nothing -- it
 // just stays awake rather than arming ENC_A/ENC_B as level wake sources.
-#if defined(BOARD_S3_ZERO)
-constexpr bool kLightSleepOk = false;
-#else
-constexpr bool kLightSleepOk = true;
+// OCELLUS_LIGHT_SLEEP overrides the board default, for the I2C-stall hunt. MEASURED 2026-08-25/26 on
+// board A, same firmware, clock the only change: 100 kHz gave 4.97 stalls/h and 400 kHz gave 0.864/h
+// (5.75x), while the stall DURATION did not move at all (1266 vs 1260 ms median, 266 events inside
+// 1254-1304 ms). Rate scaling with transaction length and duration not scaling at all splits the
+// fault in two: a TRIGGER whose exposure window is the time spent in flight, and a fixed-length
+// recovery path below the Arduino layer. CLAUDE.md records the frame-gap nap as "eliminated", but
+// that argument ("bounded to one frame by gap") only ever ruled it out as the DURATION -- and
+// main.cpp's own g_accelFailCount comment already says esp_light_sleep_start() stalls the other core
+// while this unpinned task can be mid-I2C. That is exactly a trigger of the shape the data implies.
+// Set to 0 to test it. Reported on the [tap] line: a build flag does not change the fw string.
+#ifndef OCELLUS_LIGHT_SLEEP
+#  if defined(BOARD_S3_ZERO)
+#    define OCELLUS_LIGHT_SLEEP 0
+#  else
+#    define OCELLUS_LIGHT_SLEEP 1
+#  endif
 #endif
+constexpr bool kLightSleepOk = (OCELLUS_LIGHT_SLEEP != 0);
 
 // The console board's panel is physically mounted 90 degrees round in the chassis, so every rotation
 // the code asks for is relative to that mount. 1 vs 3 is a bring-up coin-flip -- if the image comes up
@@ -5200,13 +5213,14 @@ static void profTick(uint8_t id, uint32_t renderUs, uint32_t flushUs) {
     // is what a marginal bus would track, and it costs no bus traffic to sample. Absolute accuracy
     // is poor (the S3 sensor is uncalibrated, several degrees off); only the TREND is meaningful,
     // and only compared against the same board's own earlier readings, never across units.
-    Serial.printf("[tap] polls %lu/s  gapmax %lu ms  valid %lu  fire %lu  stuck %lu  rdfail %lu  gyrofail %lu  gbias %s  soc %.1fC  i2c %ukHz  peak %u udm %u\n",
+    Serial.printf("[tap] polls %lu/s  gapmax %lu ms  valid %lu  fire %lu  stuck %lu  rdfail %lu  gyrofail %lu  gbias %s  soc %.1fC  i2c %ukHz  peak %u udm %u  lsleep %u\n",
                   (unsigned long)(g_dbgPolls - pP), (unsigned long)g_dbgGapMax,
                   (unsigned long)(g_dbgValid - pV), (unsigned long)(g_dbgFire - pF),
                   (unsigned long)(g_dbgStuck - pS), (unsigned long)(g_dbgRdFail - pR),
                   (unsigned long)g_gyroFailCount, biasBuf, temperatureRead(),
                   (unsigned)(OCELLUS_I2C_HZ / 1000),
-                  (unsigned)OCELLUS_TAP_PEAK_MG2, (unsigned)OCELLUS_TAP_UDM_MG2);
+                  (unsigned)OCELLUS_TAP_PEAK_MG2, (unsigned)OCELLUS_TAP_UDM_MG2,
+                  (unsigned)(kLightSleepOk ? 1 : 0));
     pP = g_dbgPolls; pV = g_dbgValid; pF = g_dbgFire; pS = g_dbgStuck; pR = g_dbgRdFail;
     g_dbgGapMax = 0; }
 #endif
