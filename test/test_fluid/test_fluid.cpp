@@ -253,8 +253,53 @@ void test_rest_settles_but_surface_stays_alive() {
   TEST_ASSERT_TRUE(pk < 0.06f);                        // but calm, nowhere near handling energy
 }
 
+// Mean waveEnergy over one full 16s swell period. Anything sampled on a coarser grid than this
+// aliases the swell and reads as a slow trend that isn't there -- a 6h sampling grid made a flat
+// sim look like it was cycling by 12x.
+static float energyEnvelopeMean(Sim& s, float dt) {
+  float sum = 0.0f; int n = (int)lroundf(16.0f / dt);
+  for (int i = 0; i < n; i++) { step(s, 0.0f, 1.0f, 0.0f, dt); sum += waveEnergy(s); }
+  return sum / (float)n;
+}
+
+// The two directions the instrument depends on. A metric that reads zero for a live resting pool
+// could not distinguish "calm" from "dead", and one that reads nonzero for a flat field would
+// never report a death.
+void test_wave_energy_separates_a_resting_pool_from_a_dead_one() {
+  Sim s; init(s, 60, 12345);
+  advance(s, 0.0f, 1.0f, 0.0f, 60.0f, 1.0f / 30.0f);
+  float rest = energyEnvelopeMean(s, 1.0f / 30.0f);
+  TEST_ASSERT_TRUE(rest > 5.0e-3f);            // MEASURED at 60% fill: 1.67e-2. Fails below 5e-3.
+  for (int i = 0; i < COLS; i++) s.elev[i] = 0.0f;
+  for (int i = 0; i <= COLS; i++) s.flow[i] = 0.0f;
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, waveEnergy(s));
+}
+
+// NO UPTIME TEST HERE, DELIBERATELY. One was written and deleted: it could not fail. The resting
+// surface is FORCED by step()'s ambient swell, not free-running, so the resting amplitude is pinned
+// by the forcing and barely depends on the rest of the sim. MEASURED by injecting a per-frame decay
+// on elev[] and re-measuring the 12h equilibrium: 0.99999 / 0.9999 / 0.999 / 0.995 / 0.99 / 0.95 /
+// 0.9 ALL gave ratio 1.0000, and even 0.9-per-frame -- a 10%/frame damping bug -- moved the
+// absolute energy only 1.62e-2 -> 1.59e-2, i.e. 2%, inside the swell's own scatter. A resting
+// reading therefore cannot detect a degraded sim, and any test claiming it does is decoration.
+// (Separately measured and true, just not testable this way: the sim does not run down on its own
+// over 90 simulated hours -- envelope means ratioed 1.000 0.982 0.997 0.999 0.985 0.997 0.980.)
+
+// Handling has to move it, or a number that only ever reads its resting value says nothing.
+void test_wave_energy_rises_when_the_pool_is_handled() {
+  Sim s; init(s, 60, 12345);
+  advance(s, 0.0f, 1.0f, 0.0f, 60.0f, 1.0f / 30.0f);
+  float rest = energyEnvelopeMean(s, 1.0f / 30.0f);
+  advance(s, 0.9f, 0.4f, 0.0f, 0.4f, 1.0f / 30.0f);      // a tilt, as picking the unit up would
+  float peak = 0.0f;
+  for (int i = 0; i < 30; i++) { step(s, 0.9f, 0.4f, 0.0f, 1.0f / 30.0f); float e = waveEnergy(s); if (e > peak) peak = e; }
+  TEST_ASSERT_TRUE(peak > rest * 10.0f);   // MEASURED resting envelope max is 3.9e-2, mean 1.67e-2
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
+  RUN_TEST(test_wave_energy_separates_a_resting_pool_from_a_dead_one);
+  RUN_TEST(test_wave_energy_rises_when_the_pool_is_handled);
   RUN_TEST(test_fill_level_matches_requested_area);
   RUN_TEST(test_init_is_a_settled_downward_pool);
   RUN_TEST(test_gravity_turns_surface_continuously);

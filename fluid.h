@@ -52,6 +52,32 @@ struct Sim {
 
 inline float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
+// Wave energy: how ALIVE the model is, in the model's own terms and independent of frame rate.
+// Potential grav*elev^2 plus depth-weighted kinetic, summed over the column field -- dimensionally
+// consistent, not calibrated, and only ever meaningful against this same sim's own readings.
+// It exists because render cost does not carry this information: renderFluid draws COLS columns
+// and DROP_COUNT droplets for the same 11.93ms whether the liquid is sloshing or has gone still,
+// so a dead model and a lively one are indistinguishable on the [prof] line at a flat 31 fps.
+// A pool at rest reads NONZERO -- step()'s two-tone ambient swell deliberately keeps it rolling
+// (see test_rest_settles_but_surface_stays_alive) -- so this has a floor, and falling through that
+// floor means the field is genuinely dead, not merely calm.
+// KNOW ITS LIMIT: the resting value is PINNED BY THAT FORCING and is nearly independent of the
+// rest of the sim, so it does NOT detect a degraded model. MEASURED by injecting a per-frame decay
+// on elev[]: every factor from 0.99999 down to 0.9 left the 12h equilibrium ratio at 1.0000, and
+// 0.9-per-frame moved the absolute value 1.62e-2 -> 1.59e-2. What this number IS good for is
+// separating a HANDLED pool from a resting one (>10x) and a dead field from a live one -- which
+// is the actual question behind "it looks laggy", since a pool nobody has touched for days is
+// supposed to look calm.
+inline float waveEnergy(const Sim& s) {
+  float e = 0.0f;
+  for (int i = 0; i < COLS; i++) {
+    e += s.grav * s.elev[i] * s.elev[i];
+    float f = 0.5f * (s.flow[i] + s.flow[i + 1]);          // face velocities -> cell centre
+    e += (s.bowl[i] + s.elev[i]) * f * f;
+  }
+  return e;
+}
+
 inline float wrapPi(float a) {
   while (a >  PI_F) a -= 2.0f * PI_F;
   while (a < -PI_F) a += 2.0f * PI_F;

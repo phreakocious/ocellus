@@ -5235,6 +5235,23 @@ static void profTick(uint8_t id, uint32_t renderUs, uint32_t flushUs) {
     pP = g_dbgPolls; pV = g_dbgValid; pF = g_dbgFire; pS = g_dbgStuck; pR = g_dbgRdFail;
     pT = g_touchIsrCount;
     g_dbgGapMax = 0; }
+  // Fluid only, and only while it is on screen: render cost carries NO information about whether
+  // the model is alive. renderFluid draws the same COLS columns for the same ~11.9ms at a flat
+  // 31 fps whether the liquid is sloshing or has gone still -- which is why a unit that "looked
+  // laggy" for days left no trace in [prof] at all (253337 samples across the three days it was
+  // seen: worst flush 0.5ms above median, fps never below 30).
+  // MEASURED, host soak at 60% fill over 4 simulated days: resting envelope mean 1.67e-2, min
+  // 1.6e-3, max 3.9e-2, and FLAT -- means ratioed across 90h were 1.000 0.982 0.997 0.999 0.985
+  // 0.997 0.980. So the sim does not run down on its own.
+  // READ IT FOR RESPONSE, NOT FOR REST. The resting value is pinned by the ambient-swell forcing
+  // and is nearly blind to damage: injecting a per-frame decay on elev[] from 0.99999 down to 0.9
+  // left the 12h equilibrium ratio at 1.0000 (0.9/frame moved it 1.62e-2 -> 1.59e-2, 2%). No
+  // passive number can see a sluggish model, because "sluggish" is a statement about RESPONSE and
+  // response needs a stimulus. What to look at: pick the unit up and watch energy and agit jump
+  // (>10x, agit toward 1). If they do, the model is fine and the pool was merely calm -- which at
+  // rest it is designed to be, agitation decaying to ~0.01.
+  if (id == FLUID_ID) Serial.printf("[fluid] energy %.4e  agit %.3f\n",
+                                    (double)fluid::waveEnergy(fluidSim), (double)fluidSim.agitation);
 #endif
   winStart = now; winPkt = pkt; rSum = fSum = rMax = fMax = n = 0;
 }
