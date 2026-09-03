@@ -5195,7 +5195,8 @@ static void profTick(uint8_t id, uint32_t renderUs, uint32_t flushUs) {
   // gapmax ~20ms. gapmax >> 20 means the poller is being starved -- the nap. valid/fire below the number
   // of taps you actually made means the chip never reported them -- the threshold.
   { extern volatile uint32_t g_dbgPolls, g_dbgValid, g_dbgFire, g_dbgStuck, g_dbgRdFail, g_dbgGapMax;
-    static uint32_t pP = 0, pV = 0, pF = 0, pS = 0, pR = 0;
+    extern volatile uint32_t g_touchIsrCount;   // touch.cpp; TOUCH_INT edges (see tint below)
+    static uint32_t pP = 0, pV = 0, pF = 0, pS = 0, pR = 0, pT = 0;
     // gyrofail is CUMULATIVE, not per-second like the rest: a read failure is rare enough that a
     // per-second delta would read 0 forever and hide a slow drip.
     // gbias is the captured gyro zero-rate offset (raw counts, 64/dps), '-' until a rest window is
@@ -5213,15 +5214,21 @@ static void profTick(uint8_t id, uint32_t renderUs, uint32_t flushUs) {
     // is what a marginal bus would track, and it costs no bus traffic to sample. Absolute accuracy
     // is poor (the S3 sensor is uncalibrated, several degrees off); only the TREND is meaningful,
     // and only compared against the same board's own earlier readings, never across units.
-    Serial.printf("[tap] polls %lu/s  gapmax %lu ms  valid %lu  fire %lu  stuck %lu  rdfail %lu  gyrofail %lu  gbias %s  soc %.1fC  i2c %ukHz  peak %u udm %u  lsleep %u\n",
+    // tint is TOUCH_INT edges/s. Expect 0 at rest. It is the direct readout for a starved board:
+    // MEASURED 2026-09-03 on 5AB0168801, an external fixed-rate interrupt was taking ~70% of the
+    // CPU (render 3.6x, flush 14.26 -> 35 ms, and dropping the clock to 160 MHz saturated the board
+    // outright), with every existing counter -- heap, rdfail, gyrofail, polls -- reading normal.
+    Serial.printf("[tap] polls %lu/s  gapmax %lu ms  valid %lu  fire %lu  stuck %lu  rdfail %lu  gyrofail %lu  gbias %s  soc %.1fC  i2c %ukHz  peak %u udm %u  lsleep %u  tint %lu/s\n",
                   (unsigned long)(g_dbgPolls - pP), (unsigned long)g_dbgGapMax,
                   (unsigned long)(g_dbgValid - pV), (unsigned long)(g_dbgFire - pF),
                   (unsigned long)(g_dbgStuck - pS), (unsigned long)(g_dbgRdFail - pR),
                   (unsigned long)g_gyroFailCount, biasBuf, temperatureRead(),
                   (unsigned)(OCELLUS_I2C_HZ / 1000),
                   (unsigned)OCELLUS_TAP_PEAK_MG2, (unsigned)OCELLUS_TAP_UDM_MG2,
-                  (unsigned)(kLightSleepOk ? 1 : 0));
+                  (unsigned)(kLightSleepOk ? 1 : 0),
+                  (unsigned long)(g_touchIsrCount - pT));
     pP = g_dbgPolls; pV = g_dbgValid; pF = g_dbgFire; pS = g_dbgStuck; pR = g_dbgRdFail;
+    pT = g_touchIsrCount;
     g_dbgGapMax = 0; }
 #endif
   winStart = now; winPkt = pkt; rSum = fSum = rMax = fMax = n = 0;

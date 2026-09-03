@@ -33,7 +33,13 @@ TouchGesture touchPoll() { return TOUCH_NONE; }
 // the S3-Zero's encoder detents). The ISR latches pulses seen while awake; touchNoteInt() latches
 // the asleep case from loop() after a GPIO-caused wake, where the edge ISR can't have fired.
 static volatile bool g_intLatch = false;
-static void IRAM_ATTR touchIsr() { g_intLatch = true; }
+// Edge counter, reported per-second as `tint` on the [tap] line. A healthy panel pulses INT only
+// while a finger is down, so this reads 0 at rest and a handful during a touch. A board whose INT
+// line has gone bad chatters instead, and because CONFIG_ARDUINO_ISR_IRAM is unset (see main.cpp's
+// encoderISR note) every edge takes the slow shared-dispatch path -- which is how a dead-quiet
+// screen can eat most of the CPU with nothing in any other counter moving.
+volatile uint32_t g_touchIsrCount = 0;
+static void IRAM_ATTR touchIsr() { g_touchIsrCount++; g_intLatch = true; }
 void touchNoteInt() { g_intLatch = true; }
 
 static int rd(uint8_t reg) {
