@@ -51,6 +51,37 @@ inline bool touchApplySample(int xh, int xl, int yh, int yl, uint8_t rot, int& x
   return true;
 }
 
+// INT-storm guard. A failed INT net oscillates against the internal pull-up touchBegin() sets, and
+// every edge takes Arduino's shared, non-IRAM GPIO dispatch (~0.85us at 240MHz -- CONFIG_ARDUINO_ISR_IRAM
+// is unset, see main.cpp's encoderISR note). So a screen nobody is touching can eat most of the CPU
+// while heap, rdfail, gyrofail, polls and gapmax all read perfectly normal -- which is exactly how
+// one went unexplained for a morning.
+// MEASURED 2026-09-03, two ship boards on one binary: a real finger peaks at 35027 edges/s; a board
+// with a bad INT net held 817600-924105/s. A factor of 23 apart. TOUCH_STORM_HZ sits 5.7x above the
+// finger peak and 4.1x below the fault floor. The 3-window hold is belt and braces: no single
+// healthy window came within 5x of the bar, so the hold is not what carries the false-positive case.
+// Pure so the native suite can pin both directions; touchPoll() is compiled out off this board.
+#ifndef TOUCH_STORM_HZ
+#define TOUCH_STORM_HZ 200000u
+#endif
+constexpr uint32_t TOUCH_STORM_WINDOWS = 3;   // consecutive ~1s windows over the bar before tripping
+
+struct TouchStormGuard { bool started = false; uint32_t winMs = 0, winCount = 0, overRuns = 0, peakHz = 0; };
+
+// Feed the free-running ISR counter once per touchPoll(). Returns true exactly once -- on the poll
+// that trips the guard -- and leaves the tripping rate in g.peakHz.
+inline bool touchStormStep(TouchStormGuard& g, uint32_t nowMs, uint32_t isrCount) {
+  if (!g.started) { g.started = true; g.winMs = nowMs; g.winCount = isrCount; return false; }
+  uint32_t dt = nowMs - g.winMs;
+  if (dt < 1000) return false;
+  uint32_t rate = (uint32_t)(((uint64_t)(uint32_t)(isrCount - g.winCount) * 1000ULL) / dt);
+  g.winMs = nowMs; g.winCount = isrCount;
+  g.overRuns = (rate > TOUCH_STORM_HZ) ? g.overRuns + 1 : 0;
+  if (g.overRuns < TOUCH_STORM_WINDOWS) return false;
+  g.peakHz = rate;
+  return true;
+}
+
 // Scoped to the Waveshare board ON PURPOSE, not declared unconditionally: GPIO5 is ENC_A on the
 // S3-Zero. While this existed for every board, any ext1/touch code keyed on it would have fired on a
 // knob turn. Now the symbol simply doesn't exist off-Waveshare, so that mistake won't compile.

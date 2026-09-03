@@ -39,8 +39,12 @@ static volatile bool g_intLatch = false;
 // encoderISR note) every edge takes the slow shared-dispatch path -- which is how a dead-quiet
 // screen can eat most of the CPU with nothing in any other counter moving.
 volatile uint32_t g_touchIsrCount = 0;
+bool g_touchIsrDetached = false;      // storm guard tripped; `tint` reports DET@<rate> from then on
+uint32_t g_touchStormPeakHz = 0;      // the rate that tripped it
 static void IRAM_ATTR touchIsr() { g_touchIsrCount++; g_intLatch = true; }
 void touchNoteInt() { g_intLatch = true; }
+
+static TouchStormGuard g_touchStorm;
 
 static int rd(uint8_t reg) {
   Wire.beginTransmission(TOUCH_ADDR); Wire.write(reg);
@@ -74,6 +78,16 @@ bool touchBegin() {
 // 0/stale at touch-down and only resolves as the finger moves. A swipe wins over an early tap flag.
 TouchGesture touchPoll() {
   if (!touchPresent) return TOUCH_NONE;
+  // Storm guard (see touch.h). Detaching costs reliable swipes -- the level check below still
+  // catches touches, it just misses pulses that fall between polls -- and buys back the ~72% of the
+  // CPU the storm takes. That is the difference between a 14fps brick in someone's hands and a
+  // working unit with no touch, which is what pulling the panel's power achieves by hand.
+  if (!g_touchIsrDetached && touchStormStep(g_touchStorm, millis(), g_touchIsrCount)) {
+    detachInterrupt(digitalPinToInterrupt(TOUCH_INT));
+    gpio_wakeup_disable((gpio_num_t)TOUCH_INT);   // else a chattering INT ends every frame-gap nap
+    g_touchStormPeakHz = g_touchStorm.peakHz;
+    g_touchIsrDetached = true;
+  }
   static bool down = false;
   static bool haveDown = false;   // has downX/downY been seeded for the CURRENT touch yet
   static uint8_t captured = 0;

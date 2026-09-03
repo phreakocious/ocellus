@@ -5196,6 +5196,7 @@ static void profTick(uint8_t id, uint32_t renderUs, uint32_t flushUs) {
   // of taps you actually made means the chip never reported them -- the threshold.
   { extern volatile uint32_t g_dbgPolls, g_dbgValid, g_dbgFire, g_dbgStuck, g_dbgRdFail, g_dbgGapMax;
     extern volatile uint32_t g_touchIsrCount;   // touch.cpp; TOUCH_INT edges (see tint below)
+    extern bool g_touchIsrDetached; extern uint32_t g_touchStormPeakHz;
     static uint32_t pP = 0, pV = 0, pF = 0, pS = 0, pR = 0, pT = 0;
     // gyrofail is CUMULATIVE, not per-second like the rest: a read failure is rare enough that a
     // per-second delta would read 0 forever and hide a slow drip.
@@ -5218,15 +5219,19 @@ static void profTick(uint8_t id, uint32_t renderUs, uint32_t flushUs) {
     // MEASURED 2026-09-03 on 5AB0168801, an external fixed-rate interrupt was taking ~70% of the
     // CPU (render 3.6x, flush 14.26 -> 35 ms, and dropping the clock to 160 MHz saturated the board
     // outright), with every existing counter -- heap, rdfail, gyrofail, polls -- reading normal.
-    Serial.printf("[tap] polls %lu/s  gapmax %lu ms  valid %lu  fire %lu  stuck %lu  rdfail %lu  gyrofail %lu  gbias %s  soc %.1fC  i2c %ukHz  peak %u udm %u  lsleep %u  tint %lu/s\n",
+    // Once the storm guard detaches the ISR the count freezes at 0, which would read as a clean
+    // board -- so say DET@<tripping rate> instead, and keep saying it for the rest of the boot.
+    char tintBuf[24];
+    if (g_touchIsrDetached) snprintf(tintBuf, sizeof tintBuf, "DET@%lu", (unsigned long)g_touchStormPeakHz);
+    else                    snprintf(tintBuf, sizeof tintBuf, "%lu/s", (unsigned long)(g_touchIsrCount - pT));
+    Serial.printf("[tap] polls %lu/s  gapmax %lu ms  valid %lu  fire %lu  stuck %lu  rdfail %lu  gyrofail %lu  gbias %s  soc %.1fC  i2c %ukHz  peak %u udm %u  lsleep %u  tint %s\n",
                   (unsigned long)(g_dbgPolls - pP), (unsigned long)g_dbgGapMax,
                   (unsigned long)(g_dbgValid - pV), (unsigned long)(g_dbgFire - pF),
                   (unsigned long)(g_dbgStuck - pS), (unsigned long)(g_dbgRdFail - pR),
                   (unsigned long)g_gyroFailCount, biasBuf, temperatureRead(),
                   (unsigned)(OCELLUS_I2C_HZ / 1000),
                   (unsigned)OCELLUS_TAP_PEAK_MG2, (unsigned)OCELLUS_TAP_UDM_MG2,
-                  (unsigned)(kLightSleepOk ? 1 : 0),
-                  (unsigned long)(g_touchIsrCount - pT));
+                  (unsigned)(kLightSleepOk ? 1 : 0), tintBuf);
     pP = g_dbgPolls; pV = g_dbgValid; pF = g_dbgFire; pS = g_dbgStuck; pR = g_dbgRdFail;
     pT = g_touchIsrCount;
     g_dbgGapMax = 0; }
