@@ -2012,8 +2012,14 @@ void setup() {
 
   uint32_t readyAt = millis();
   lastInteractionTime = readyAt; pauseStartTime = readyAt; stateEndTime = readyAt + 500; nextFrameTime = readyAt;
-  Serial.printf("[boot] cpu %lu MHz rot=%u imu=%d\n", (unsigned long)getCpuFrequencyMhz(),
-                (unsigned)gAppliedRot, (int)imuPresent);   // rot is the gravity seed the splash drew at
+  // Both probes, unconditionally: a board that comes up with no touch was invisible in a passive log
+  // until now (the banner carried imu= and nothing else), which is why a field `tch none` had to be
+  // read off the panel by hand. `<present>/<tries>` also makes a NEAR MISS countable -- a unit that
+  // needs 3 tries every boot is the one about to start failing, and waiting for the outright zero
+  // means waiting for the rare event instead of measuring the continuous one.
+  Serial.printf("[boot] cpu %lu MHz rot=%u imu=%d/%u tch=%d/%u\n", (unsigned long)getCpuFrequencyMhz(),
+                (unsigned)gAppliedRot, (int)imuPresent, (unsigned)imuProbeTries,
+                (int)touchPresent, (unsigned)touchProbeTries);   // rot is the gravity seed the splash drew at
 }
 
 // DOOM corridor tube, drawn with a vertical pixel offset (yOff) so the trap-door drop can pan between
@@ -4569,7 +4575,10 @@ void renderSensorDebug(uint32_t now) {
     gname = t == TOUCH_TAP ? "tap" : t == TOUCH_SWIPE_LEFT ? "swipeL" : t == TOUCH_SWIPE_RIGHT ? "swipeR"
           : t == TOUCH_SWIPE_UP ? "swipeU" : t == TOUCH_SWIPE_DOWN ? "swipeD" : "-";
   }
-  DBG_LINE(lo, "tch %s  %s", touchPresent ? "ok" : "none", gname);
+  // Both presences on one row, evaluated OUTSIDE the if(!imuPresent) branch above. That branch only
+  // renders when the IMU is missing, so a healthy IMU showed no line naming it at all -- and reading
+  // "no imu line" as "no IMU" sent the 2026-09-06 diagnosis down a shared-bus dead end for a while.
+  DBG_LINE(lo, "imu %s tch %s %s", imuPresent ? "ok" : "none", touchPresent ? "ok" : "none", gname);
   // "F a<n> g<n>" = cumulative I2C read failures, accel / gyro. Both should sit at 0; anything
   // climbing means the bus, not the sensor maths. Kept on one row -- the panel fits ~26 chars.
   DBG_LINE(lo, "tap %02X %lus  shk %lu  F a%lu g%lu", (unsigned)g_lastTapRaw,

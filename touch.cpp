@@ -4,6 +4,7 @@
 #include "imu.h"     // OCELLUS_I2C_HZ -- one bus, one clock (touchBegin runs after imuBegin)
 
 bool touchPresent = false;
+uint8_t touchProbeTries = 0;          // defined for every board so the extern resolves; 0 == never probed
 int touchLastX = 0, touchLastY = 0;   // defined for every board so the extern resolves; only written on the Waveshare board
 volatile uint32_t gTouchSnap = 0;   // defined for every board so the extern resolves; only written on the Waveshare board
 
@@ -60,7 +61,15 @@ bool touchBegin() {
   digitalWrite(TOUCH_RST, LOW);  delay(10);
   digitalWrite(TOUCH_RST, HIGH); delay(50);   // CST816S needs a moment out of reset before it answers
   pinMode(TOUCH_INT, INPUT_PULLUP);           // INT is active-low/open-drain: pull-up holds it high when idle
-  touchPresent = (rd(0x01) >= 0);             // a successful read == the chip ACKs at 0x15
+  // Retry, and re-pulse RST between attempts (see TOUCH_PROBE_TRIES in touch.h). A single read here
+  // used to decide touch for the entire session. RST is re-toggled rather than just re-read because
+  // it is the one action known to make this chip re-announce; it runs on the failure path only.
+  for (touchProbeTries = 1; ; touchProbeTries++) {
+    touchPresent = (rd(0x01) >= 0);           // a successful read == the chip ACKs at 0x15
+    if (touchPresent || touchProbeTries >= TOUCH_PROBE_TRIES) break;
+    digitalWrite(TOUCH_RST, LOW);  delay(10);
+    digitalWrite(TOUCH_RST, HIGH); delay(50);
+  }
   if (touchPresent) {
     attachInterrupt(digitalPinToInterrupt(TOUCH_INT), touchIsr, FALLING);
     // Arm INT as a light-sleep wake source (the CLAUDE.md-prescribed fix for edge inputs on a

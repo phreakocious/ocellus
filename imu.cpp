@@ -9,6 +9,7 @@
 #define IMU_SCL 7
 
 bool imuPresent = false;
+uint8_t imuProbeTries = 0;              // defined for every board so the extern resolves; 0 == never probed
 static uint8_t imuAddr = 0x6B;   // QMI8658 SA0=high default; 0x6A if strapped low
 
 static bool wr(uint8_t reg, uint8_t val) {
@@ -39,9 +40,13 @@ bool imuBegin() {
   // applies at all, though with one bus owner that cannot be what is blocking here.
   // Eliminated: frame-gap light sleep (bounded by `gap` to one frame, ~33ms, main.cpp:5577).
   Wire.setTimeOut(10);
-  for (uint8_t a : {0x6B, 0x6A}) {          // probe both possible addresses
-    imuAddr = a;
-    if (rd(0x00) == 0x05) { imuPresent = true; break; }   // WHO_AM_I == 0x05
+  for (imuProbeTries = 1; ; imuProbeTries++) {
+    for (uint8_t a : {0x6B, 0x6A}) {        // probe both possible addresses
+      imuAddr = a;
+      if (rd(0x00) == 0x05) { imuPresent = true; break; }   // WHO_AM_I == 0x05
+    }
+    if (imuPresent || imuProbeTries >= IMU_PROBE_TRIES) break;
+    delay(20);
   }
   if (!imuPresent) return false;
   wr(0x60, 0xB0);   // soft reset -- an ESP32 EN-reset doesn't power-cycle the IMU, so start from a known state

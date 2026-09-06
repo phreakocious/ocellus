@@ -4,7 +4,17 @@
 // QMI8658 6-axis IMU on the Waveshare ESP32-S3-Touch-LCD-1.28 (shared I2C bus SDA=6/SCL=7).
 // Accelerometer drives auto-flip + Fluid gravity; gyro-Z supplies Fluid's spin impulse.
 
+// Same one-shot-probe trap as the CST816S (see TOUCH_PROBE_TRIES). imuPresent latches for the whole
+// session and a board that misses it reports zero Wire errors, zero gyrofail and `polls 0/s` forever
+// while looking like the healthiest unit on the bench -- CLAUDE.md records 5B5F027146 doing exactly
+// this after a reflash, cleared by a plain hard reset. NOT the failure confirmed on 2026-09-06 (that
+// one was touch alone, IMU healthy on the same bus); fixed here because it is the same defect.
+#ifndef IMU_PROBE_TRIES
+#define IMU_PROBE_TRIES 5
+#endif
+
 extern bool imuPresent;                 // false if the chip didn't answer (auto-flip then no-ops)
+extern uint8_t imuProbeTries;           // attempts imuBegin() actually used; 0 off the Waveshare board
 
 // Shared I2C bus clock. 400 kHz ships; the ~1.27s stall hunt's next experiment runs a board at
 // 100000 for 24h to separate a marginal rise-time / pull-up problem (which would care about the

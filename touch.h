@@ -90,7 +90,19 @@ constexpr int TOUCH_INT_PIN = 5;     // CST816S data-ready INT (active-low, open
 void touchNoteInt();                 // set the INT latch from outside: loop() calls this after a GPIO-caused light-sleep wake, because edge ISRs don't fire across a nap
 #endif
 
+// Boot-probe retries. The probe below latches touchPresent for the WHOLE SESSION -- touchPoll()
+// hard-exits on false and nothing ever re-probes -- so a single NAK at boot is a unit with no touch
+// until someone resets it. MEASURED 2026-09-06 in the field: one ship board came up `tch none` with
+// a perfectly healthy IMU on the same bus, and a plain EN reset brought touch straight back. The
+// chip is documented (see touchPoll's idle short-circuit) to NAK reads when it has no data, and the
+// probe runs with no finger on the panel -- i.e. in exactly that condition. Retries only ever run on
+// the boot that would otherwise be lost, so the worst case costs ~240ms against a ~9s splash.
+#ifndef TOUCH_PROBE_TRIES
+#define TOUCH_PROBE_TRIES 5
+#endif
+
 extern bool touchPresent;            // false if 0x15 didn't answer -> touchPoll() no-ops
+extern uint8_t touchProbeTries;      // attempts touchBegin() actually used; 0 off the Waveshare board
 extern int touchLastX, touchLastY;   // last touch position (screen-space, 0-239; touchPoll() normalizes via touchNormalize()); valid when touchPoll() returns TOUCH_TAP
 
 bool touchBegin();                   // release RST high, probe 0x15; true if found
