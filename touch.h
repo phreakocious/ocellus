@@ -87,6 +87,7 @@ inline bool touchStormStep(TouchStormGuard& g, uint32_t nowMs, uint32_t isrCount
 // knob turn. Now the symbol simply doesn't exist off-Waveshare, so that mistake won't compile.
 #if defined(BOARD_WAVESHARE_128)
 constexpr int TOUCH_INT_PIN = 5;     // CST816S data-ready INT (active-low, open-drain). RTC-capable on the S3 -> doubles as a deep-sleep wake source (see powerOff()).
+extern bool g_touchIsrDetached;      // storm guard tripped; powerOff() must not arm a chattering INT as a deep-sleep wake
 void touchNoteInt();                 // set the INT latch from outside: loop() calls this after a GPIO-caused light-sleep wake, because edge ISRs don't fire across a nap
 #endif
 

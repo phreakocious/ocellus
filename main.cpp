@@ -1277,7 +1277,7 @@ void powerOff() {
   // S3/classic have RTC IO: wake on the button pin going LOW, holding it high in the RTC domain.
   rtc_gpio_pullup_en((gpio_num_t)BUTTON_PIN);
 #if defined(BOARD_WAVESHARE_128)
-  if (touchPresent) {
+  if (touchPresent && !g_touchIsrDetached) {   // a storming INT would wake it at once, and the storm survives a reset
     // Also wake on a screen tap: the CST816S pulses INT (GPIO5) LOW on touch. ext0 is single-pin, so
     // use ext1 ANY_LOW (S3-only mode) to watch button OR touch. Hold INT high in RTC while asleep.
     rtc_gpio_pullup_en((gpio_num_t)TOUCH_INT_PIN);
