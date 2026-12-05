@@ -1683,7 +1683,7 @@ static CatEar catEarShape(int hr, float earLen, float side, float wob,
 // survives, and that side never reaches the grid edge. This costs ~12 float divisions/frame on the
 // FPU-less C3 for a guard nothing measured has tripped. NOT deleted here: 6048 samples is not a
 // proof for every future preset/tuning combination the rig can still reach. Candidate deletion
-// recorded in NEXT_SESSION.md with this evidence -- revisit there, don't re-derive from scratch.
+// on this evidence -- don't re-derive it from scratch.
 static inline float catFitLen(float base, float k, float lo, float hi) {
   if (k > -1e-4f && k < 1e-4f) return (base >= lo && base <= hi) ? 1e9f : 0.0f;
   float a = (lo - base) / k, b = (hi - base) / k;
