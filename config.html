@@ -5858,7 +5858,7 @@ function buildCustomSlots() {
   }
 }
 
-let shown = null;   // the config the form was last filled from: what the device holds
+let shown = null, shownForm = null;   // the device's config the form was last filled from, and readForm() of it
 function fillForm(c) {
   shown = c;
   $("name").value = c.name || "";
@@ -5896,6 +5896,7 @@ function fillForm(c) {
     slot.querySelector(".custCount").value = n;
     slot.querySelectorAll(".custCol").forEach((ci, k) => ci.value = (p && p.colors && p.colors[k]) ? p.colors[k] : "#000000");
   });
+  try { shownForm = readForm(); } catch { shownForm = null; }   // what an untouched Save sends, in the form's own shape
 }
 
 // A number box must hold a whole number within its own min/max. Sent as-is, a blank box is +"" = 0
@@ -5903,7 +5904,6 @@ function fillForm(c) {
 function intField(id) {
   const el = $(id), v = el.valueAsNumber;
   if (Number.isInteger(v) && !(el.min !== "" && v < +el.min) && !(el.max !== "" && v > +el.max)) return v;
-  el.focus();
   throw new Error(`${el.closest("label").firstChild.textContent.trim()}: enter a whole number from ${el.min} to ${el.max}.`);
 }
 function readForm() {
@@ -6186,8 +6186,7 @@ function setPart(part) {
     setTimeout(() => { if (setResolve === mine) { setResolve = null; res({ type: "timeout" }); } }, 2000);
   });
 }
-async function saveConfig(cfg) {
-  $("save").toggleAttribute("disabled", true);
+function saveParts(cfg) {
   const { palettes, qrSize, qrBits, ...scalars } = cfg;
   const parts = Object.entries(scalars).map(([k, v]) => ({ [k]: v }));
   // Size and bitmap in ONE line (~2,030 B of the device's 2,048): sent apart, a save that stopped
@@ -6199,6 +6198,13 @@ async function saveConfig(cfg) {
   const usedCustom = palettes.custom.some(p => (p.name && p.name.trim()) ||
     (p.colors || []).some(c => c && c.toLowerCase() !== "#000000"));
   parts.push({ palettes: { custom: usedCustom ? palettes.custom : [] } });
+  return parts;
+}
+async function saveConfig(cfg) {
+  $("save").toggleAttribute("disabled", true);
+  const parts = saveParts(cfg);
+  // Which parts the user changed: an untouched Save would send shownForm's parts byte for byte.
+  const untouched = new Set(shownForm ? saveParts(shownForm).map(p => JSON.stringify(p)) : []);
   let last = null;
   for (let n = 0; n < parts.length; n++) {
     const keys = Object.keys(parts[n]), k = keys.join("+");
@@ -6206,22 +6212,25 @@ async function saveConfig(cfg) {
     // truncated value (200 -> 20), so a clean {type:config} echo is not proof. Accept only when
     // the echoed value matches what we sent -- or matches the PREVIOUS echo (deterministic device
     // coercion, e.g. colors quantized through RGB565), which a random byte drop can't fake twice.
-    // ...but an ignored value repeats too: the device's OLD value echoes back twice. So the repeat
-    // rule only counts when the echo moved off what the device held before this save.
+    // ...but an ignored value repeats too: the device's OLD value echoes back twice. So for a part
+    // the user changed, the repeat counts only when the echo moved off what the device held. An
+    // untouched part keeps the plain rule: the device echoes its own canonical form (nameStyle's key
+    // order, an `id` on each custom palette), which never equals what the page sends.
     const pick = (src) => JSON.stringify(keys.map(k => k === "palettes"
       ? Object.fromEntries(Object.keys(parts[n].palettes).map(s => [s, (src.palettes || {})[s]]))
       : src[k]));
     const want = pick(parts[n]), before = shown ? pick(shown) : null;
+    const changed = shownForm !== null && !untouched.has(JSON.stringify(parts[n]));
     let r = null, ok = false;
     for (let t = 0, prev = null; t < 4 && !ok; t++) {
       r = await setPart(parts[n]);
       if (r.type !== "config") continue;   // bad-json err or timeout -> plain resend
       const got = pick(r);
-      ok = got === want || (prev !== null && got === prev && got !== before);
+      ok = got === want || (prev !== null && got === prev && (!changed || got !== before));
       prev = got;
     }
     if (!ok) {
-      log(r && r.type === "config" && pick(r) === before && want !== before
+      log(changed && r && r.type === "config" && pick(r) === before
         ? `Save failed at: ${k} — the device kept its old value.` : "Save failed at: " + k);
       $("save").toggleAttribute("disabled", false); return;
     }
