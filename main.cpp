@@ -16,6 +16,7 @@
 #include "bounce_splash.h"
 #include "splash_name.h"
 #include "fb_roll.h"      // torus-scroll the frame for the EV_WANDER_OFF rare event
+#include "lab_clock.h"    // Garden Eels' wrap-safe 0.45x scene clock
 #include "dvd_logo.h"
 #include "toaster_sprites.h"
 #include "yinyang.h"
@@ -651,6 +652,9 @@ static bool nameGlitchOn(int idx, char& out) {   // is name-letter idx currently
   return false;
 }
 static void updateNameGlitch(uint32_t now, int nameLen) {
+  // shortcut: absolute deadline compares (here and the eye statics nextTwist/nextBlink/nextExpr/
+  // nextPupil) can stick ~frame/spacing per 49.7-day millis() wrap. Not re-armed on mode entry, so
+  // the signed form would stick for up to 24.8 days after a long absence -- re-arm first, then convert.
   int active = nameLen >= 4 ? 3 : (nameLen >= 2 ? nameLen - 1 : nameLen);   // keep >=1 letter stable
   for (int s = 0; s < 3; s++) {
     NameGlitch& g = nameGlitch[s];
@@ -784,7 +788,9 @@ static void finishEyeEvent(uint32_t now, uint32_t dwellMs) {
 }
 
 static bool maybeStartEyeEvent(uint32_t now) {
-  if (now <= nextEventOk) return false;
+  // Eye deadlines compare by signed difference (millis() wraps at 49.7 days). Safe because
+  // resetEyePersonality re-arms every one of them on eye entry, so none is ever 24.8 days stale.
+  if ((int32_t)(now - nextEventOk) <= 0) return false;
   int roll, scan, drowsy, squint, dtake;         // weights out of 1000; remainder = no event
   switch (eyeMood) {
     case MOOD_CURIOUS:   roll = 16; scan = 70; drowsy = 8;  squint = 40; dtake = 30; break;
@@ -838,7 +844,7 @@ void triggerRareEvent(int which) {
 // Super-rare gate: independent of the normal fidget pacing. Fires one of the three big events
 // ~4-10 min apart, any mood. Called before maybeStartEyeEvent in the idle branch.
 static bool maybeStartRareEvent(uint32_t now) {
-  if (now <= nextRareOk) return false;
+  if ((int32_t)(now - nextRareOk) <= 0) return false;
   int r = random(100);
   startRareEvent(r < 30 ? EV_WANDER_OFF : r < 65 ? EV_DRIFT : EV_MICROSLEEP, now);
   nextRareOk  = now + random(240000, 600000);    // next one 4-10 min out
@@ -880,6 +886,7 @@ static void resetEyePersonality(uint8_t theme) {
   uint32_t now = millis();
   eyeMood = pickEyeMood(theme);
   eyeEvent = EV_NONE; sideEye = false; eyeBlinkRequest = false;
+  isJittering = false;   // a jitter cut short by leaving the mode must not resume against a stale jitterEndTime
   pauseStartTime = now; stateEndTime = now + 500;
   nextEventOk = now + random(14000, 30000);
   nextRareOk = now + random(240000, 600000);   // first super-rare event 4-10 min into an eye mode
@@ -897,16 +904,16 @@ static int easeInt(int cur, int tar, int div) {
 
 static void applyMicroSaccade(uint32_t now, int& puX, int& puY) {
   if (eyeEvent != EV_NONE || eyeState != PAUSING || isJittering || now - pauseStartTime < 1400) {
-    if (microUntil && now >= microUntil) { microUntil = 0; microDx = microDy = 0; }
+    if (microUntil && (int32_t)(now - microUntil) >= 0) { microUntil = 0; microDx = microDy = 0; }
     return;
   }
   if (nextMicroSaccade == 0) nextMicroSaccade = now + random(1800, 3600);
   if (microUntil) {
-    if (now < microUntil) { puX += microDx; puY += microDy; return; }
+    if ((int32_t)(now - microUntil) < 0) { puX += microDx; puY += microDy; return; }
     microUntil = 0; microDx = microDy = 0;
     nextMicroSaccade = now + random(1800, 3600);
   }
-  if (!microUsedThisPause && now >= nextMicroSaccade && stateEndTime > now + 260) {
+  if (!microUsedThisPause && (int32_t)(now - nextMicroSaccade) >= 0 && (int32_t)(stateEndTime - now) > 260) {
     microDx = random(-2, 3); microDy = random(-1, 2);
     if (microDx == 0 && microDy == 0) microDx = random(2) ? 1 : -1;
     microUntil = now + random(35, 65);
@@ -2180,7 +2187,9 @@ void renderGif(uint32_t now) {
   }
   if (gGifCount == 0) { gifNote("No GIFs", "upload via config"); return; }
 
-  if (now < gGifNextFrameMs) { gFbUnchanged = true; return; }   // not due yet; the framebuffer (and panel) still hold the frame
+  // not due yet; the framebuffer (and panel) still hold the frame. 0 = decode now; signed difference
+  // survives the millis() wrap (see loop()'s frame gate).
+  if (gGifNextFrameMs && (int32_t)(now - gGifNextFrameMs) < 0) { gFbUnchanged = true; return; }
 
   int delayMs = 0;
   int rc = gGif->playFrame(false, &delayMs);     // false: we do our own pacing, never block the loop
@@ -2586,10 +2595,17 @@ static void geMouth(int cx, int cy, float s, int kind) {
 static inline float wrapAngle(float a) { return fmodf(a, 6.28318531f); }
 
 static void renderGardenEels(uint32_t now) {
-  uint32_t st = now * 9 / 20;                    // the lab runs EVERY effect on scaled time (TS=0.45 in led-matrix-lab.html)
+  // Scene clock, NOT now*9/20: that overflowed at ~5.5 days of uptime, st fell back to 0 with the
+  // shadow and crab timers still ~214M ahead, and neither appeared until st climbed back -- most of
+  // the next 5.5 days. See lab_clock.h; the timers below compare by signed difference.
+  static LabClock geClock;
+  const uint32_t st = geClock.step(now);
   if (!geSeeded) geSeedAll(st);
+  // Animation phase only, masked so float keeps 8-unit steps while st grows: one visible jump per
+  // ~3.4 days on screen (now*9/20 jumped every 5.5 days of uptime). Timers below use st itself.
+  const uint32_t ph = st & 0x07FFFFFFu;
   uint16_t* fb = canvas->getFramebuffer();
-  float T = st * 0.003f;                         // lab t*0.001 * current default 3
+  float T = ph * 0.003f;                         // lab t*0.001 * current default 3
 
   // water gradient, row LUT computed once: #0a6a86 -> #064a63 @0.7 -> #05364a
   static uint16_t geRow[240]; static bool rowInit = false;
@@ -2615,7 +2631,7 @@ static void renderGardenEels(uint32_t now) {
       geLine3(px, py, xx, yy, kelpC); px = xx; py = yy; } }
 
   // fish shadows drifting by in the far background
-  if (st >= geShadNext) { int n = 2 + random(4); int dir = random(2) ? 1 : -1; float y0 = 240 * (0.12f + geRnd() * 0.4f);
+  if ((int32_t)(st - geShadNext) >= 0) { int n = 2 + random(4); int dir = random(2) ? 1 : -1; float y0 = 240 * (0.12f + geRnd() * 0.4f);
     int placed = 0;
     for (GeShad& s : geShadA) { if (s.live || placed >= n) continue;
       s.x = dir > 0 ? -30.0f - placed * 22 : 270.0f + placed * 22; s.y = y0 + (geRnd() - 0.5f) * 19.2f;
@@ -2679,7 +2695,7 @@ static void renderGardenEels(uint32_t now) {
     if (v.spot) for (int s = 1; s < N; s++) { if (((s * 3 + 2) % 4) < 2) {
         float off = (((s * 13) % 7) - 3) / 3.0f * W(s) * 0.6f; int rr = (int)(240 * (0.006f + ((s * 5) % 3) * 0.005f));
         canvas->fillEllipse((int)(ptx[s] + off), (int)pty[s], rr, rr, v.spotC); } }
-    int kind = ((int)floorf(st * 0.0006f + e.mph)) % 5; if (kind < 0) kind += 5;
+    int kind = ((int)floorf(ph * 0.0006f + e.mph)) % 5; if (kind < 0) kind += 5;
     if (e.gaze == 0) {                             // front-facing: blush + two sparkle eyes + expression
       float ey = hy - topW * 0.28f, ex = topW * 0.4f, er = topW * 0.32f;
       uint16_t blush = geC565(250, 140, 165);
@@ -2717,18 +2733,18 @@ static void renderGardenEels(uint32_t now) {
   // shows up after a break -- the lab version stayed forever, but a unit runs for hours and
   // the rotating homes are the payoff
   const float S = 20.4f;                           // res*0.085 * the drawHome 1.2 scale where noted
-  if (!geCrab.live && st >= geCrabNext) { bool fromLeft = random(2); float yT = GE_SAND - S * 0.42f, yB = 240 - S * 0.5f;
+  if (!geCrab.live && (int32_t)(st - geCrabNext) >= 0) { bool fromLeft = random(2); float yT = GE_SAND - S * 0.42f, yB = 240 - S * 0.5f;
     GeCrab& c = geCrab; c.x = fromLeft ? -40.0f : 280.0f; c.y = yT + geRnd() * (yB - yT);
     c.tx = fromLeft ? 240 * (0.15f + geRnd() * 0.3f) : 240 * (0.55f + geRnd() * 0.3f); c.ty = yT + geRnd() * (yB - yT);
     c.sp = 0.3f + geRnd() * 0.25f; c.ph = geRnd() * 6.28f; c.nextTurn = st + 2800 + (uint32_t)(geRnd() * 2000);
     c.leaveAt = st + 22500 + (uint32_t)(geRnd() * 9000);         // 50-70 s wall clock (st ticks at 0.45x)
     c.face = fromLeft ? 1 : -1; c.home = (uint8_t)random(26); c.back = false; c.live = true; c.leaving = false; }
   if (geCrab.live) { GeCrab& c = geCrab; float yT = GE_SAND - S * 0.42f, yB = 240 - S * 0.5f;
-    if (!c.leaving && st >= c.leaveAt) { c.leaving = true; c.back = false;
+    if (!c.leaving && (int32_t)(st - c.leaveAt) >= 0) { c.leaving = true; c.back = false;
       c.tx = c.x < 120 ? -60.0f : 300.0f; c.ty = c.y; }          // walk out the nearest side
     if (c.leaving && (c.x < -50 || c.x > 290)) { c.live = false;
       geCrabNext = st + 3600 + (uint32_t)(geRnd() * 5400); }     // 8-20 s wall, then a new visitor
-    if (!c.leaving && st >= c.nextTurn) { float r = geRnd();
+    if (!c.leaving && (int32_t)(st - c.nextTurn) >= 0) { float r = geRnd();
       if (r < 0.4f) { float nx2 = c.x + (random(2) ? 1 : -1) * 240 * (0.15f + geRnd() * 0.2f);
         c.tx = nx2 < 12 ? 12 : (nx2 > 228 ? 228 : nx2); c.nextTurn = st + 600 + (uint32_t)(geRnd() * 600); c.back = false; }
       else if (r < 0.85f) { c.tx = 240 * (0.08f + geRnd() * 0.84f); c.nextTurn = st + 1600 + (uint32_t)(geRnd() * 1600); c.back = false; }
@@ -2737,14 +2753,14 @@ static void renderGardenEels(uint32_t now) {
     float dx = c.tx - c.x, dy = c.ty - c.y, dist = sqrtf(dx * dx + dy * dy); if (dist < 0.001f) dist = 1;
     bool moving = dist > 3.6f;
     if (moving) { c.x += dx / dist * c.sp; c.y += dy / dist * c.sp; c.face = c.back ? -(dx >= 0 ? 1 : -1) : (dx >= 0 ? 1 : -1); }
-    else if (c.nextTurn > st + 120) c.nextTurn = st + 120;
-    int cx = (int)c.x, cy = (int)(c.y + (moving ? sinf(wrapAngle(st * 0.03f) + c.ph) * 0.96f : 0));
+    else if ((int32_t)(c.nextTurn - st) > 120) c.nextTurn = st + 120;
+    int cx = (int)c.x, cy = (int)(c.y + (moving ? sinf(wrapAngle(ph * 0.03f) + c.ph) * 0.96f : 0));
     geHome(cx, (int)(cy - S * 0.38f), S * 1.2f, 1, c.home);   // fixed orientation: the home rides the back, does not flip when the crab reverses (was c.face -> asymmetric homes snapped side to side)
     const uint16_t legC = geC565(207, 90, 36), bodyC = geC565(242, 116, 58);
-    for (int l = -2; l <= 2; l++) { float lp = moving ? sinf(wrapAngle(st * 0.05f) + l + c.ph) * S * 0.08f : 0;
+    for (int l = -2; l <= 2; l++) { float lp = moving ? sinf(wrapAngle(ph * 0.05f) + l + c.ph) * S * 0.08f : 0;
       canvas->drawLine(cx + (int)(l * S * 0.13f), cy + (int)(S * 0.3f), cx + (int)(l * S * 0.13f + lp), cy + (int)(S * 0.5f), legC);
       canvas->drawLine(cx + (int)(l * S * 0.13f) + 1, cy + (int)(S * 0.3f), cx + (int)(l * S * 0.13f + lp) + 1, cy + (int)(S * 0.5f), legC); }
-    float open = 0.12f + 0.4f * (0.5f + 0.5f * sinf(wrapAngle(st * 0.012f) + c.ph));   // pincers open/close
+    float open = 0.12f + 0.4f * (0.5f + 0.5f * sinf(wrapAngle(ph * 0.012f) + c.ph));   // pincers open/close
     for (int side = -1; side <= 1; side += 2) { int bx = cx + (int)(side * S * 0.46f), by = cy + (int)(S * 0.14f);
       for (int f2 = -1; f2 <= 1; f2 += 2) { int fx2 = bx + side * (int)(S * 0.2f), fy2 = by + f2 * (int)(open * S * 0.35f);
         canvas->fillEllipse(fx2, fy2, (int)(S * 0.18f), (int)(S * 0.09f) + 1, bodyC);
@@ -3881,7 +3897,7 @@ void renderEffect(int effect, uint32_t now) {
         static float spinVel = 0.01f, spinTgt = 0.01f;   // whole-funnel spin, LUT units/ms
         static float t = 0, rotPhase = 0;
         static int verts = 6;
-        static uint32_t nextTwist = 0, lastMs = 0;
+        static uint32_t nextTwist = 0, lastMs = 0;   // shortcut: absolute compare, see updateNameGlitch
         if (now >= nextTwist) {
           int mi   = random(0, 6);
           twistTgt = (random(2) ? 1 : -1) * 256.0f / MODS[mi];
@@ -3956,7 +3972,7 @@ static uint32_t isqrt32(uint32_t v) {
 }
 
 void drawEyelids(uint32_t now, int cx, int cy, int LR, bool square = false) {  // LR = lid radius; square = box eye
-  static uint32_t nextBlink = 0, blinkStart = 0, nextExpr = 0;
+  static uint32_t nextBlink = 0, blinkStart = 0, nextExpr = 0;   // shortcut: absolute compares, see updateNameGlitch
   static int topRest = 40, botRest = 12, topTar = 40, botTar = 12;  // lid intrusion, % of LR (100 = to equator)
   const int CLOSE_MS = 80, OPEN_MS = 120;
 
@@ -4148,11 +4164,11 @@ void renderEye(int theme, uint32_t now) {
       else if (t < MICRO_MS - 500) { curX += (120.0f - curX) * 0.1f; curY = 150; }               // sleep: parked low
       else               { curY = 150 - (int)((t - (MICRO_MS - 500)) * 30 / 500); curX = 120; }  // wake: rise to center
     }
-    else if (isJittering) { if (now > jitterEndTime) isJittering = false; else { curX = 120 + random(-40, 40); curY = 120 + random(-40, 40); } }
+    else if (isJittering) { if ((int32_t)(now - jitterEndTime) > 0) isJittering = false; else { curX = 120 + random(-40, 40); curY = 120 + random(-40, 40); } }
     else {
       if (eyeState == MOVING) {
         float dx = tarX - curX, dy = tarY - curY, dist = sqrt(dx*dx + dy*dy);
-        if (dist < 1.0f || now > stateEndTime) {
+        if (dist < 1.0f || (int32_t)(now - stateEndTime) > 0) {
           curX = tarX; curY = tarY;
           eyeState = PAUSING;
           pauseStartTime = now;
@@ -4166,7 +4182,7 @@ void renderEye(int theme, uint32_t now) {
           else { curX = tarX; curY = tarY; }
         }
       } else {
-        if (now > stateEndTime) {
+        if ((int32_t)(now - stateEndTime) > 0) {
           bool wasSpecial = sideEye; sideEye = false;            // a side-eye hold just ended -> resume normal
           if (!wasSpecial && maybeStartRareEvent(now)) {         // super-rare: wander-off / drift / microsleep
             // The event renderer takes over until finishEyeEvent().
@@ -4296,7 +4312,7 @@ void renderEye(int theme, uint32_t now) {
 
       int irisRadius = (theme == 4) ? 25 : 38;
       // Pupil dilation: pick a new size every ~20-30s (2-3/min) and hold it, easing between.
-      static uint32_t nextPupil = 0; static int pupilTar = 20, pupilCur = 20;
+      static uint32_t nextPupil = 0; static int pupilTar = 20, pupilCur = 20;   // shortcut: absolute compare, see updateNameGlitch
       if (now >= nextPupil) { pupilTar = random(15, 28); nextPupil = now + random(20000, 30000); }
       int aim = moodPupilAim(pupilTar);  // mood/events shape the slow random pupil breath
       int d = aim - pupilCur;
@@ -5505,7 +5521,7 @@ void loop() {
   // Battery: sample every 5s (readBatteryMv is 8 ADC reads, ~free). On a state change apply the
   // brightness cap immediately and put an eye to sleep in place; splash/cutoff actions land here too.
   static uint32_t nextBattMs = 0;
-  if (millis() >= nextBattMs) {
+  if ((int32_t)(millis() - nextBattMs) >= 0) {   // signed difference: survives the 49.7-day millis() wrap (see the frame gate)
     nextBattMs = millis() + 5000;
     BattState prevB = gBatt.state();
     gBatt.feed(gBatSimMv ? gBatSimMv : readBatteryMv(), millis());
@@ -5651,7 +5667,11 @@ void loop() {
   uint32_t cappedFps = gConfig.maxFps ? gConfig.maxFps : 1;
   if (currentAnimId == GREETZ_ID && gNfoMode && cappedFps > NFO_MAX_FPS) cappedFps = NFO_MAX_FPS;
   uint32_t frameDelay = uncapped ? 0 : 1000UL / cappedFps;
-  if (now < nextFrameTime) {
+  // Signed difference, never `now < nextFrameTime`: millis() wraps every 49.7 days, and a deadline
+  // set just before the wrap read as ~49.7 days away -- this early return then fired on every pass,
+  // so nothing rendered and the idle-sleep check below never ran. Certain in the uncapped audio
+  // modes (nextFrameTime = now); 11-45% per wrap when a frame overruns its budget (scratch sim).
+  if ((int32_t)(now - nextFrameTime) < 0) {
     // Actually SLEEP the gap instead of spinning it. The CPU burns ~40mA doing nothing at any clock
     // (measured: 80MHz pinned flat-out drew the same 50mA as 240MHz idle-spinning 42% of the frame),
     // so this dead time -- ~14ms of every 33ms frame now that rendering got cheap -- is the single

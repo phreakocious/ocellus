@@ -425,6 +425,8 @@ void renderTreatcat(uint32_t now) {
     panelText = pickAffirm(); rotateAt = now + (uint32_t)(rotateGap() / 0.45f);
   } else {
     if (rotateAt == 0) rotateAt = now + (uint32_t)(rotateGap() / 0.45f);
+    // shortcut: absolute compare can stick ~frame/spacing per 49.7-day millis() wrap. rotateAt is not
+    // re-armed on entry, so the signed form would stick up to 24.8 days after a long absence.
     if (now >= rotateAt) { panelText = (random(0,100) < 28) ? String(PLEA) : String(pickAffirm());
       rotateAt = now + (uint32_t)(rotateGap() / 0.45f); }
   }

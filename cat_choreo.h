@@ -39,6 +39,9 @@ static const uint32_t CAT_NAP_BIAS_MS = 20000;  // how long "just woke up" color
 static const uint32_t CAT_DREAM_MIN_MS = 6000, CAT_DREAM_SPAN_MS = 12000; // whisker flicks mid-sleep
 
 struct CatChoreo {
+  // shortcut: these gates compare absolutely and can stick ~frame/spacing per 49.7-day millis()
+  // wrap. enterScene() does not re-arm nextQuirkOk/nextBegOk/dreamAt, so a signed compare would stick
+  // up to 24.8 days after a long absence -- re-arm them on entry first, then convert.
   uint32_t nextQuirkOk = 0, nextBegOk = 0;
   uint32_t washAt = 0;    // post-meal face wash deadline; 0 = none pending
   uint32_t chainAt = 0;   // pending bout follow-up deadline; 0 = none
