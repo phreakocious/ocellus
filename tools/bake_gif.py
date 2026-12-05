@@ -244,7 +244,8 @@ def main():
     ap.add_argument("--set", default="full", choices=sorted(SETS),
                     help="which clip set to bake (default full); output goes to build/gifs/<set>/")
     ap.add_argument("--out", help="override the output dir (default build/gifs/<set>)")
-    ap.add_argument("--only", nargs="*", help="bake just these names, ignoring the set")
+    ap.add_argument("--only", nargs="*", help="bake just these names, ignoring the set; output goes to a "
+                    "scratch dir unless --out is given, so the set flash.py uploads stays whole")
     ap.add_argument("--cap-mb", type=float, default=CAP_MB)
     ap.add_argument("--self-check", action="store_true")
     args = ap.parse_args()
@@ -258,7 +259,9 @@ def main():
         return
     check_sets()
 
-    outdir = Path(args.out) if args.out else OUT_DEFAULT / args.set
+    # --only into the set folder would empty it to one clip, and flash.py --gifs would ship that.
+    outdir = (Path(args.out) if args.out else
+              Path(tempfile.mkdtemp(prefix="bake_gif_")) if args.only else OUT_DEFAULT / args.set)
     outdir.mkdir(parents=True, exist_ok=True)
 
     # A set is the whole contents of a filesystem image, so a clip dropped from SETS has to
@@ -308,7 +311,10 @@ def main():
     if total > cap and not args.only:
         raise SystemExit(f"\nset '{args.set}' is {total:.2f} MB but {sel['board']} holds {cap:.2f} MB "
                          f"-- drop a clip or trim one")
-    print(f"\nflash it:  python3 tools/flash.py <target> --gifs {args.set}")
+    if outdir == OUT_DEFAULT / args.set:
+        print(f"\nflash it:  python3 tools/flash.py <target> --gifs {args.set}")
+    else:
+        print(f"\nbaked into {outdir} -- not a set flash.py --gifs uploads")
 
 
 main()

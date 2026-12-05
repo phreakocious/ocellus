@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build + flash ocellus firmware, then re-select the mode after reboot.
 
-    tools/flash.py [s3|s3-touch|s3-zero|c3] [--no-build] [--anim ID] [--port /dev/cu.usbmodemXXX]
+    tools/flash.py {s3|s3-touch|s3-zero|c3} [--no-build] [--anim ID] [--port /dev/cu.usbmodemXXX]
 
 Encodes the port dance CLAUDE.md documents by hand:
   - several 303A:* USB-CDC boards may be plugged in and the /dev number changes,
@@ -42,12 +42,25 @@ if not os.path.exists(PIO):
     if not PIO:
         sys.exit("PlatformIO 'pio' not found (expected ~/.platformio/penv/bin/pio)")
 
-TARGETS = {   # alias -> pio env; chip is only for the message / sanity
-    "s3":       dict(env="esp32-s3",           chip="ESP32-S3"),
-    "s3-touch": dict(env="esp32-s3-touch-128", chip="ESP32-S3"),   # Waveshare board (CH343 UART)
-    "s3-zero":  dict(env="esp32-s3-zero",      chip="ESP32-S3"),   # console unit (native USB-Serial/JTAG, same probe path as s3)
-    "c3":       dict(env="esp32-c3-devkitm-1", chip="ESP32-C3"),
+TARGETS = {   # alias -> pio env; chip is only for the message / sanity; flash is what esptool flash_id reports
+    "s3":       dict(env="esp32-s3",           chip="ESP32-S3", flash="8MB"),
+    "s3-touch": dict(env="esp32-s3-touch-128", chip="ESP32-S3", flash="16MB"),  # Waveshare board (CH343 UART)
+    "s3-zero":  dict(env="esp32-s3-zero",      chip="ESP32-S3", flash="4MB"),   # console unit (native USB-Serial/JTAG, same probe path as s3)
+    "c3":       dict(env="esp32-c3-devkitm-1", chip="ESP32-C3", flash="4MB"),
 }
+ESPTOOL = os.path.expanduser("~/.platformio/packages/tool-esptoolpy/esptool.py")
+
+
+def flash_size(port):
+    """What `esptool flash_id` detects, e.g. "8MB", or None. The only thing that tells the bench
+    DevKitC from the S3-Zero console: both are ESP32-S3 on 303A:1001, both answer the config probe,
+    so esptool's own chip check passes either way. Like any esptool call it resets the board."""
+    r = subprocess.run([sys.executable, ESPTOOL, "--port", port, "flash_id"],
+                       capture_output=True, text=True)
+    for line in r.stdout.splitlines():
+        if line.startswith("Detected flash size:"):
+            return line.split(":", 1)[1].strip()
+    return None
 
 
 def ports():
@@ -196,15 +209,17 @@ def run(cmd, tries=1, env=None):
 
 def main():
     ap = argparse.ArgumentParser(description="Build + flash ocellus firmware.")
-    ap.add_argument("target", nargs="?", default="s3", choices=TARGETS, help="board env (default s3)")
-    ap.add_argument("--no-build", action="store_true", help="skip compiling; upload the last build")
+    # No default: a default target once let a bare run put the 8 MB bench build on the 4 MB console.
+    ap.add_argument("target", nargs="?", choices=TARGETS, help="board env (required unless --list)")
+    ap.add_argument("--no-build", action="store_true", help="skip compiling; upload the last build as is")
     ap.add_argument("--anim", type=int, metavar="ID", help="select this animation id after flashing")
     ap.add_argument("--only-anim", action="store_true",
                     help="don't build or flash at all -- just switch the running board to --anim")
     ap.add_argument("--port", help="skip the probe and use this port (e.g. a blank board)")
     ap.add_argument("--gifs", metavar="SET",
-                    help="upload a baked GIF set to the filesystem and nothing else "
-                         "(no firmware build or flash) -- bake it first with tools/bake_gif.py --set SET")
+                    help="replace the board's WHOLE filesystem with a baked GIF set -- this ERASES its "
+                         "uploaded slides -- and nothing else (no firmware build or flash); bake it "
+                         "first with tools/bake_gif.py --set SET")
     ap.add_argument("--list", action="store_true",
                     help="list attached boards (USB descriptor only, nothing is opened or reset) and exit")
     ap.add_argument("--probe", action="store_true",
@@ -216,6 +231,8 @@ def main():
         list_boards(args.probe)
         return
 
+    if not args.target:
+        ap.error(f"pick a target: {', '.join(TARGETS)}")
     tgt = TARGETS[args.target]
 
     port = args.port or find_port(args.target == "s3-touch")
@@ -232,8 +249,9 @@ def main():
     if args.only_anim:
         if args.anim is None:
             sys.exit("--only-anim needs --anim ID")
-        print(f"anim {args.anim}: {send_anim(port, args.anim)}")
-        return
+        v = send_anim(port, args.anim)
+        print(f"anim {args.anim}: {v}")
+        sys.exit(0 if v else 1)
 
     # GIF sets live on LittleFS, which is a different partition from the firmware -- so loading a
     # a unit's memes never needs a rebuild or a reflash. This is also the only sane bulk path:
@@ -250,7 +268,8 @@ def main():
         if not n:
             sys.exit(f"{d} has no .gif in it -- uploading it would just erase the board's "
                      f"filesystem.\n  bake it first: python3 tools/bake_gif.py --set {args.gifs}")
-        print(f"uploading {n} clips from {d} (filesystem only -- firmware untouched)")
+        print(f"uploading {n} clips from {d} -- replaces the whole filesystem, so the board's "
+              f"uploaded slides are ERASED (firmware untouched)")
         rc = run([PIO, "run", "-e", tgt["env"], "-t", "uploadfs", "--upload-port", port],
                  tries=3, env={**os.environ, "PLATFORMIO_DATA_DIR": d})
         sys.exit(rc and "filesystem upload failed (Web Serial tab holding the port?)")
@@ -258,7 +277,15 @@ def main():
     if not args.no_build and run([PIO, "run", "-e", tgt["env"]]) != 0:
         sys.exit("build failed")
 
-    if run([PIO, "run", "-e", tgt["env"], "-t", "upload", "--upload-port", port], tries=3) != 0:
+    if args.target != "s3-touch":   # the ship board is matched by its CH343 descriptor; the rest by a probe any S3 passes
+        size = flash_size(port)
+        if size != tgt["flash"]:
+            sys.exit(f"{port} reports {size or 'no'} flash, but {args.target} expects {tgt['flash']} -- "
+                     f"wrong target? (4MB = s3-zero or c3, 8MB = s3)")
+
+    # nobuild: plain -t upload recompiles any source newer than the last build, --no-build or not.
+    up = [PIO, "run", "-e", tgt["env"]] + (["-t", "nobuild"] if args.no_build else []) + ["-t", "upload"]
+    if run(up + ["--upload-port", port], tries=3) != 0:
         sys.exit("upload failed (Web Serial tab holding the port? wrong chip for this env?)")
 
     time.sleep(3)   # let it reboot + re-enumerate; the /dev number can change
@@ -266,12 +293,15 @@ def main():
     # the deaf boot-splash length -- so get_config's default 3.0 lands on the boundary and --anim
     # intermittently reads a healthy board as silent (see get_config's docstring).
     back = args.port if (args.port and args.port in ports()) else find_port(args.target == "s3-touch", wait=15.0)
-    if not back:
-        print("Flashed OK, but the board hasn't answered yet -- give it a moment / check it.")
-        return
+    # --port and the ship board's descriptor match prove only that a port exists: a reply proves it booted.
+    if not back or not probe(back, wait=15.0):
+        sys.exit(f"Flashed, but {back or 'no port'} has not answered the config protocol -- check the board.")
     print(f"OK -- back up at {back}")
     if args.anim is not None:
-        print(f"anim {args.anim}: {send_anim(back, args.anim)}")
+        v = send_anim(back, args.anim)
+        print(f"anim {args.anim}: {v}")
+        if not v:
+            sys.exit(1)
 
 
 def send_anim(port, anim_id, tries=6):

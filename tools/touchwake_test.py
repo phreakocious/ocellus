@@ -32,7 +32,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=90, help="seconds to wait for the tap-wake (default 90)")
     args = ap.parse_args()
 
-    port = args.port or find_port()
+    port = args.port or find_port(True)   # touch-wake exists only on the ship (CH343) board
     if not port:
         sys.exit(f"No ocellus found among {ports() or '(no usbmodem ports)'}.\n"
                  "  - close any config.html (Web Serial) tab holding the port\n"
