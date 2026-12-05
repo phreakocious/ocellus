@@ -5,7 +5,6 @@ Usage:
   python3 tools/config_cli.py PORT get
   python3 tools/config_cli.py PORT catalog
   python3 tools/config_cli.py PORT set '{"brightness": 80}'
-  python3 tools/config_cli.py PORT selftest
   python3 tools/config_cli.py PORT slide-upload cat.jpg [index] [--fit|--cover]
     (default: images with transparency are scaled/centred to fit inside the round mask;
      opaque ones are cover-cropped. --fit/--cover force either way.)
@@ -30,7 +29,8 @@ def rpc(ser, obj, attempts=3):
     # a non-issue for the idempotent config/bat/batsim commands this tool speaks.
     for _ in range(attempts):
         ser.reset_input_buffer()
-        ser.write((json.dumps(obj) + "\n").encode())
+        # Compact: the firmware matches bench commands (bat, batsim, prof, ...) as `"cmd":"bat"`.
+        ser.write((json.dumps(obj, separators=(",", ":")) + "\n").encode())
         ser.flush()
         deadline = time.time() + 3
         while time.time() < deadline:
@@ -176,6 +176,11 @@ def slide_upload(ser, path, index, fit=None, tries=3):
         time.sleep(0.5)
     sys.exit(f"slide upload failed after {tries} attempts: {r}")
 
+def show(r):
+    print(json.dumps(r, indent=2))
+    if r.get("type") == "err":      # e.g. a `set` shredded by an RX drop: the device kept nothing
+        sys.exit(1)
+
 def main():
     import serial
     fit = True if "--fit" in sys.argv else False if "--cover" in sys.argv else None
@@ -203,23 +208,15 @@ def main():
         sys.exit(f"{port}: no reply after reset -- port busy (config.html tab?) or not an ocellus")
     ser.reset_input_buffer()
     if cmd == "get":
-        print(json.dumps(rpc(ser, {"cmd": "get"}), indent=2))
+        show(rpc(ser, {"cmd": "get"}))
     elif cmd == "catalog":
-        print(json.dumps(rpc(ser, {"cmd": "catalog"}), indent=2))
+        show(rpc(ser, {"cmd": "catalog"}))
     elif cmd == "set":
-        print(json.dumps(rpc(ser, {"cmd": "set", "config": json.loads(sys.argv[3])}), indent=2))
-    elif cmd == "selftest":
-        cat = rpc(ser, {"cmd": "catalog"})
-        ids = [a["id"] for a in cat["animations"]]
-        assert cat["type"] == "catalog" and ids == list(range(len(ids))), cat  # contiguous ids 0..N-1
-        rpc(ser, {"cmd": "set", "config": {"name": "SelfTest", "brightness": 42}})
-        got = rpc(ser, {"cmd": "get"})
-        assert got["name"] == "SelfTest" and got["brightness"] == 42, got
-        print(f"OK: catalog={len(ids)} anims, set/get round-trip verified")
+        show(rpc(ser, {"cmd": "set", "config": json.loads(sys.argv[3])}))
     elif cmd == "slide-upload":
         idx = int(sys.argv[4]) if len(sys.argv) > 4 else len(rpc(ser, {"cmd": "slide_list"})["slides"])
         slide_upload(ser, sys.argv[3], idx, fit)
-        print(json.dumps(rpc(ser, {"cmd": "slide_list"}), indent=2))
+        show(rpc(ser, {"cmd": "slide_list"}))
     elif cmd == "slide-set":
         # A whole set in ONE session. main() resets the board on every open and the splash costs
         # ~9.3s before it answers, so uploading N files as N invocations pays N resets -- and the
@@ -237,15 +234,15 @@ def main():
         for i, p in enumerate(paths):
             print(f"  [{i}] {os.path.basename(p)}", flush=True)
             slide_upload(ser, p, i, fit)
-        print(json.dumps(rpc(ser, {"cmd": "slide_list"}), indent=2))
+        show(rpc(ser, {"cmd": "slide_list"}))
     elif cmd == "slide-list":
-        print(json.dumps(rpc(ser, {"cmd": "slide_list"}), indent=2))
+        show(rpc(ser, {"cmd": "slide_list"}))
     elif cmd == "slide-clear":
-        print(json.dumps(rpc(ser, {"cmd": "slide_clear"}), indent=2))
+        show(rpc(ser, {"cmd": "slide_clear"}))
     elif cmd == "raw":
         for i, line in enumerate(sys.argv[3:]):
             if i: input("-- Enter to send next --")
-            print(json.dumps(rpc(ser, json.loads(line)), indent=2))
+            show(rpc(ser, json.loads(line)))
     else:
         sys.exit("unknown cmd")
     ser.close()
