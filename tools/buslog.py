@@ -18,7 +18,9 @@ Ctrl-C to stop. Useful greps once you have the files:
     grep -h 'boot\\|reset=\\|panic\\|Backtrace\\|\\[E\\]' logs/*.log     # did anything restart
     grep -o 'gbias [-0-9]*' logs/*.log | sort -u                     # per-chip gyro offsets
 """
+import fcntl
 import os
+import termios
 import sys
 import threading
 import time
@@ -42,6 +44,20 @@ def pump(port, outdir):
         if ser is None:
             try:
                 ser = serial.Serial(port, 115200, timeout=1)
+                # Claim the tty exclusively, or this logger SILENTLY STEALS the config
+                # protocol. Nothing stops a second reader from opening the same tty, and
+                # the two then race for every byte -- the logger, parked in readline()
+                # forever, wins nearly all of them. config.html connects with no error,
+                # sends `catalog`, and sees total silence; the board looks dead when it is
+                # answering fine. MEASURED 2026-09-13: both boards' catalog replies landed
+                # in these logs, not in the page, while a 7-day watch ran.
+                # NOT serial.Serial(exclusive=True) -- pyserial implements that as flock(),
+                # which is ADVISORY and only stops other flock() callers. Chrome's Web
+                # Serial does a plain open() and ignores it (verified: second open still
+                # succeeded). TIOCEXCL is enforced by the kernel against plain open(),
+                # blocking and O_NONBLOCK alike, so the loser gets a visible Errno 16
+                # `Resource busy` instead of a mystery.
+                fcntl.ioctl(ser.fileno(), termios.TIOCEXCL)
                 log.write(f"[host {time.strftime('%Y-%m-%d %H:%M:%S')}] ATTACH\n")
                 quiet = False
             except Exception as e:
