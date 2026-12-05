@@ -50,7 +50,7 @@ def sample(ser, secs):
         line = ser.readline()
         if not line or b"[prof]" not in line:
             continue
-        # Matched, not split by index: buslog prefixes each line with [HH:MM:SS] and a direct
+        # Matched, not split by index: buslog prefixes each line with a timestamp and a direct
         # serial read does not, so positional fields shift by one between the two sources.
         m = PROF_RE.search(line.decode("utf-8", "replace"))
         if not m:
@@ -81,6 +81,7 @@ def sweep(port, label, dwell, settle):
             print(f"  id={m['id']:<3} {m['name']:<20} NO ACK -- skipped", file=sys.stderr)
             continue
         time.sleep(settle)                    # onAnimEnter's first frame is not representative
+        ser.reset_input_buffer()              # ...and the [prof] lines printed during settle are still queued
         s = sample(ser, dwell)
         s.update(id=m["id"], name=m["name"], secs=round(time.time() - t0, 1))
         out.append(s)
