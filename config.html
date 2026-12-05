@@ -5748,19 +5748,26 @@ const $ = (id) => document.getElementById(id);
 const log = (m) => $("log").textContent = m;
 
 async function readLoop() {
-  const dec = new TextDecoder();
-  try {
-    while (port && port.readable) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value);
-      let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-        if (line) handleLine(line);
+  // A break/framing/parity/overrun error rejects read() but leaves the port open with a fresh
+  // port.readable: take a new reader from it, or the page reads Connected while every reply is lost.
+  while (port && port.readable) {
+    const dec = new TextDecoder();   // fresh per reader: a split character must not span lost bytes
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;            // cancelled by teardown()
+        buf += dec.decode(value, { stream: true });   // stream: a UTF-8 character can span two chunks
+        let i;
+        while ((i = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+          if (line) try { handleLine(line); } catch (e) { console.error("handleLine:", e); }
+        }
       }
-    }
-  } catch (e) { /* reader cancelled on disconnect */ }
+    } catch (e) { console.warn("serial read error, restarting the reader:", e); }
+    if (!port || !port.readable) return;   // torn down, or the device is gone
+    try { reader.releaseLock(); } catch {}
+    buf = ""; reader = port.readable.getReader();
+  }
 }
 
 function handleLine(line) {
@@ -5778,7 +5785,7 @@ function handleLine(line) {
   else if (msg.type === "gif_ack" || msg.type === "gifs") { if (gifResolve) { const r = gifResolve; gifResolve = null; r(msg); } }
   else if (msg.type === "err") {
     if (setResolve) { const r = setResolve; setResolve = null; r(msg); return; }   // saveConfig retries; don't log-spam
-    if (slideResolve) { const r = slideResolve; slideResolve = null; r(msg); }
+    if (slideResolve) { const r = slideResolve; slideResolve = null; r(msg); return; }
     if (gifResolve) { const r = gifResolve; gifResolve = null; r(msg); return; }   // uploadGifs reports it inline
     log("Device error: " + msg.msg); }
 }
@@ -5841,7 +5848,7 @@ function buildCustomSlots() {
     const nm = document.createElement("input");
     nm.type = "text"; nm.className = "custName"; nm.placeholder = "name"; nm.maxLength = 16;
     const sel = document.createElement("select"); sel.className = "custCount";
-    for (let n = 2; n <= 5; n++) { const o = document.createElement("option"); o.value = n; o.textContent = n + " stops"; sel.appendChild(o); }
+    for (let n = 1; n <= 5; n++) { const o = document.createElement("option"); o.value = n; o.textContent = n + (n > 1 ? " stops" : " stop"); sel.appendChild(o); }
     const row = document.createElement("div"); row.className = "row";
     row.append(checkboxLabel("palEn", 16 + i, "Enable (id " + (16 + i) + ")"), nm, sel);
     const cols = document.createElement("div"); cols.className = "row";
@@ -5851,7 +5858,9 @@ function buildCustomSlots() {
   }
 }
 
+let shown = null;   // the config the form was last filled from: what the device holds
 function fillForm(c) {
+  shown = c;
   $("name").value = c.name || "";
   $("bootSplash").checked = !!(c.nameStyle && c.nameStyle.bootSplash);
   $("splashStyle").value = (c.nameStyle && c.nameStyle.splashStyle) || "random";
@@ -5883,12 +5892,20 @@ function fillForm(c) {
   document.querySelectorAll(".custSlot").forEach((slot, i) => {
     const p = cust[i];
     slot.querySelector(".custName").value = p ? (p.name || "") : "";
-    const n = (p && p.colors) ? Math.min(5, Math.max(2, p.colors.length)) : 2;
+    const n = (p && p.colors) ? Math.min(5, Math.max(1, p.colors.length)) : 2;
     slot.querySelector(".custCount").value = n;
     slot.querySelectorAll(".custCol").forEach((ci, k) => ci.value = (p && p.colors && p.colors[k]) ? p.colors[k] : "#000000");
   });
 }
 
+// A number box must hold a whole number within its own min/max. Sent as-is, a blank box is +"" = 0
+// (blank Sleep after = never sleep) and the device ignores "7.5" (is<int>), so refuse both here.
+function intField(id) {
+  const el = $(id), v = el.valueAsNumber;
+  if (Number.isInteger(v) && !(el.min !== "" && v < +el.min) && !(el.max !== "" && v > +el.max)) return v;
+  el.focus();
+  throw new Error(`${el.closest("label").firstChild.textContent.trim()}: enter a whole number from ${el.min} to ${el.max}.`);
+}
 function readForm() {
   const favorites = [...document.querySelectorAll(".fav")].filter(cb => cb.checked).map(cb => +cb.value);
   const cycleAnims = [...document.querySelectorAll(".cyc")].filter(cb => cb.checked).map(cb => +cb.value);
@@ -5904,23 +5921,23 @@ function readForm() {
     ...(qr || {}),
     name: $("name").value,
     brightness: +$("brightness").value,
-    sleepMin: +$("sleepMin").value,
-    maxFps: +$("maxFps").value,
+    sleepMin: intField("sleepMin"),
+    maxFps: intField("maxFps"),
     flip: $("flip").checked,
     skinColor: $("skinColor").value,
     irisColor: $("irisColor").value,
     voidColor: $("voidColor").value,
     eyelids: $("eyelids").checked,
     sbPalette: $("sbPalette").checked,
-    slideshowSec: +$("slideshowSec").value,
-    gifSec: +$("gifSec").value,
+    slideshowSec: intField("slideshowSec"),
+    gifSec: intField("gifSec"),
     startup: { mode: $("startupMode").value, id: +$("startupId").value },
     nameStyle: { bootSplash: $("bootSplash").checked, splashStyle: $("splashStyle").value, matrixRain: $("matrixRain").checked },
     favorites,
     cycleAnims,
-    cycleSec: +$("cycleSec").value,
+    cycleSec: intField("cycleSec"),
     stayAwakeUsb: $("stayAwakeUsb").checked,
-    palettes: { enabled, rotateSec: +$("rotateSec").value, custom }
+    palettes: { enabled, rotateSec: intField("rotateSec"), custom }
   };
 }
 
@@ -5929,7 +5946,10 @@ function readForm() {
 // Device ceiling: the firmware rejects qrSize > 89 (version 18) -- a bigger grid's qrBits `set`
 // line would exceed the device's 2048 B serial line cap and can never arrive, so an uncapped
 // encode (auto-version goes to 40) turned into an opaque save failure. v18/M byte capacity = 560.
-const QR_MAX_MODULES = 89, QR_MAX_CHARS = 560;
+const QR_MAX_MODULES = 89, QR_MAX_BYTES = 560;
+// The library defaults to charCode & 255, which turns anything above U+00FF into a wrong byte the
+// preview draws faithfully. UTF-8 is also how the device counts qrText against its 560-byte cap.
+qrcode.stringToBytes = qrcode.stringToBytesFuncs["UTF-8"];
 function qrEncode(text) {
   if (!text.trim()) return { qrText: "", qrSize: 0, qrBits: "" };
   const qr = qrcode(0, "M");            // auto-version, capped to 18 below -- caller catches throws
@@ -5937,7 +5957,7 @@ function qrEncode(text) {
   qr.make();
   const n = qr.getModuleCount();
   if (n > QR_MAX_MODULES) {
-    const e = new Error(`Too long for the device — at most ${QR_MAX_CHARS} characters fit; this is ${text.length}. Shorten the text.`);
+    const e = new Error(`Too long for the device — at most ${QR_MAX_BYTES} bytes fit; this is ${new TextEncoder().encode(text).length}. Shorten the text.`);
     e.qrTooLong = true; throw e;
   }
   const bytes = []; let acc = 0, k = 0;
@@ -6000,6 +6020,7 @@ function slideRpc(obj) {
     // chunk's resolver, and leave its await settled by nothing -- ack dropped by the reader, own
     // timer a no-op. Measured as an upload frozen mid-slide with no error (2026-08-04, 27%).
     const mine = res;
+    if (slideResolve) slideResolve({ type: "err", msg: "superseded" });   // settle the replaced await
     slideResolve = mine; send(obj);
     setTimeout(() => { if (slideResolve === mine) { slideResolve = null; rej(new Error("slide timeout")); } }, 5000);
   });
@@ -6011,7 +6032,7 @@ async function refreshSlideList() {
     const span = document.createElement("span");
     span.textContent = `#${s.index} `;
     const del = document.createElement("button"); del.type = "button"; del.textContent = "×";
-    del.onclick = async () => { await slideRpc({ cmd: "slide_del", index: s.index }); refreshSlideList(); };
+    del.onclick = () => exclusive(async () => { await slideRpc({ cmd: "slide_del", index: s.index }); await refreshSlideList(); });
     span.appendChild(del); span.appendChild(document.createTextNode("  ")); box.appendChild(span);
   });
   if (!(r.slides || []).length) box.textContent = "No slides on device.";
@@ -6076,6 +6097,7 @@ let gifResolve = null;
 function gifRpc(obj) {
   return new Promise((res, rej) => {
     const mine = res;    // identity check -- same stale-timer clobber as slideRpc, see there
+    if (gifResolve) gifResolve({ type: "err", msg: "superseded" });
     gifResolve = mine; send(obj);
     setTimeout(() => { if (gifResolve === mine) { gifResolve = null; rej(new Error("gif timeout")); } }, 5000);
   });
@@ -6093,7 +6115,7 @@ async function refreshGifList() {
     const span = document.createElement("span");
     span.textContent = `${g.name} (${(g.bytes / 1e6).toFixed(2)}MB) `;
     const del = document.createElement("button"); del.type = "button"; del.textContent = "×";
-    del.onclick = async () => { await gifRpc({ cmd: "gif_del", name: g.name }); refreshGifList(); };
+    del.onclick = () => exclusive(async () => { await gifRpc({ cmd: "gif_del", name: g.name }); await refreshGifList(); });
     span.appendChild(del); span.appendChild(document.createTextNode("  ")); box.appendChild(span);
   });
   box.appendChild(document.createTextNode(gifs.length
@@ -6159,14 +6181,18 @@ async function send(obj) {
 function setPart(part) {
   return new Promise((res) => {
     const mine = res;    // identity check -- same stale-timer clobber as slideRpc, see there
+    if (setResolve) setResolve({ type: "err", msg: "superseded" });
     setResolve = mine; send({ cmd: "set", config: part });
     setTimeout(() => { if (setResolve === mine) { setResolve = null; res({ type: "timeout" }); } }, 2000);
   });
 }
 async function saveConfig(cfg) {
   $("save").toggleAttribute("disabled", true);
-  const { palettes, ...scalars } = cfg;
+  const { palettes, qrSize, qrBits, ...scalars } = cfg;
   const parts = Object.entries(scalars).map(([k, v]) => ({ [k]: v }));
+  // Size and bitmap in ONE line (~2,030 B of the device's 2,048): sent apart, a save that stopped
+  // between them left the new size over the old bits, which draws noise.
+  if (qrSize !== undefined) parts.push({ qrSize, qrBits });
   parts.push({ palettes: { enabled: palettes.enabled, rotateSec: palettes.rotateSec } });
   // readForm always emits 4 default slots (~230B) even with no custom palettes -> too big, drops.
   // Only send the full blob when a slot is actually populated; else `custom:[]` (small, = "none").
@@ -6175,24 +6201,30 @@ async function saveConfig(cfg) {
   parts.push({ palettes: { custom: usedCustom ? palettes.custom : [] } });
   let last = null;
   for (let n = 0; n < parts.length; n++) {
-    const k = Object.keys(parts[n])[0];
+    const keys = Object.keys(parts[n]), k = keys.join("+");
     // Echo-verify: an RX drop mid-line (light-sleep nap) can mangle a set into VALID json with a
     // truncated value (200 -> 20), so a clean {type:config} echo is not proof. Accept only when
     // the echoed value matches what we sent -- or matches the PREVIOUS echo (deterministic device
     // coercion, e.g. colors quantized through RGB565), which a random byte drop can't fake twice.
-    const pick = (src) => JSON.stringify(k === "palettes"
+    // ...but an ignored value repeats too: the device's OLD value echoes back twice. So the repeat
+    // rule only counts when the echo moved off what the device held before this save.
+    const pick = (src) => JSON.stringify(keys.map(k => k === "palettes"
       ? Object.fromEntries(Object.keys(parts[n].palettes).map(s => [s, (src.palettes || {})[s]]))
-      : src[k]);
-    const want = pick(parts[n]);
+      : src[k]));
+    const want = pick(parts[n]), before = shown ? pick(shown) : null;
     let r = null, ok = false;
     for (let t = 0, prev = null; t < 4 && !ok; t++) {
       r = await setPart(parts[n]);
       if (r.type !== "config") continue;   // bad-json err or timeout -> plain resend
       const got = pick(r);
-      ok = got === want || (prev !== null && got === prev);
+      ok = got === want || (prev !== null && got === prev && got !== before);
       prev = got;
     }
-    if (!ok) { log("Save failed at: " + k); $("save").toggleAttribute("disabled", false); return; }
+    if (!ok) {
+      log(r && r.type === "config" && pick(r) === before && want !== before
+        ? `Save failed at: ${k} — the device kept its old value.` : "Save failed at: " + k);
+      $("save").toggleAttribute("disabled", false); return;
+    }
     last = r; log(`Saving… ${n + 1}/${parts.length}`);
   }
   fillForm(last); $("save").toggleAttribute("disabled", false); log("Saved.");
@@ -6263,13 +6295,22 @@ function driverHint(e) {
        + "or try a different USB port/cable (a charge-only cable enumerates nothing).";
 }
 
+// One device action at a time. Each reply channel holds one waiter, so overlapping actions stole
+// each other's replies: a double-clicked × sent slide_del N twice (the device compacts after the
+// first, so the second deleted the next slide), and Reload or Clear mid-upload hung the upload.
+let busy = false;
+async function exclusive(fn) {
+  if (busy) { log("Busy — wait for the current upload or save to finish."); return; }
+  busy = true;
+  try { await fn(); } catch (e) { log(e.message); } finally { busy = false; }
+}
 $("disconnect").onclick = teardown;
-$("load").onclick = requestConfig;
-$("save").onclick = () => saveConfig(readForm());
-$("slideUpload").onclick = uploadSlides;
-$("slideClear").onclick = async () => { await slideRpc({ cmd: "slide_clear" }); refreshSlideList(); };
-$("gifUpload").onclick = uploadGifs;
-$("gifClear").onclick = async () => { await gifRpc({ cmd: "gif_clear" }); refreshGifList(); };
+$("load").onclick = () => exclusive(async () => requestConfig());
+$("save").onclick = () => exclusive(() => saveConfig(readForm()));
+$("slideUpload").onclick = () => exclusive(uploadSlides);
+$("slideClear").onclick = () => exclusive(async () => { await slideRpc({ cmd: "slide_clear" }); await refreshSlideList(); });
+$("gifUpload").onclick = () => exclusive(uploadGifs);
+$("gifClear").onclick = () => exclusive(async () => { await gifRpc({ cmd: "gif_clear" }); await refreshGifList(); });
 $("brightness").oninput = () => $("brightnessVal").textContent = $("brightness").value;
 $("qrText").oninput = qrRefresh;
 $("help").onclick = () => $("helpDlg").showModal();
