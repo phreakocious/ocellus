@@ -24,6 +24,7 @@ import termios
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 
 import serial
 from serial.tools import list_ports
@@ -32,7 +33,8 @@ CH343_ID = (0x1A86, 0x55D3)   # the Waveshare ship board's UART bridge; same con
 
 
 def stamp():
-    return time.strftime("%H:%M:%S")
+    # UTC, dated, ms: a watch spans days and DST, and events seconds apart must stay ordered.
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
 def pump(port, outdir):
@@ -58,7 +60,7 @@ def pump(port, outdir):
                 # blocking and O_NONBLOCK alike, so the loser gets a visible Errno 16
                 # `Resource busy` instead of a mystery.
                 fcntl.ioctl(ser.fileno(), termios.TIOCEXCL)
-                log.write(f"[host {time.strftime('%Y-%m-%d %H:%M:%S')}] ATTACH\n")
+                log.write(f"[host {stamp()}] ATTACH\n")
                 quiet = False
             except Exception as e:
                 # Report ONCE per outage, but keep retrying at 2s. Retry rate and log rate are
