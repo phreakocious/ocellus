@@ -1145,6 +1145,7 @@ void buttonReadTask(void *pvParameters) {
 // Every write below is flag-only for the same reason it always was: this outranks loop(), and the
 // IDF SPI master is not thread-safe per device.
 void sensorReadTask(void *pvParameters) {
+  i2cClaim();   // from here on any other task's Wire call asserts (imu.h)
   while (true) {
     TouchGesture tg = touchPoll();             // Waveshare touch; TOUCH_NONE when touchPresent is false
     // Motion gestures: sample every other tick (~20ms, 50Hz -- the task's own tick is 10ms, see

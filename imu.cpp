@@ -1,6 +1,11 @@
 #include <Arduino.h>
 #include <Wire.h>
+#include <cassert>
 #include "imu.h"
+
+static TaskHandle_t i2cOwner = nullptr;   // null until sensorReadTask claims the bus
+void i2cClaim() { i2cOwner = xTaskGetCurrentTaskHandle(); }
+void i2cAssertOwner() { assert(!i2cOwner || xTaskGetCurrentTaskHandle() == i2cOwner); }
 
 // Waveshare ESP32-S3-Touch-LCD-1.28: QMI8658 IMU + CST816 touch share I2C on SDA=6 / SCL=7.
 // Register map is sequential: CTRL1=0x02, CTRL2=0x03, CTRL3=0x04 ... CTRL7=0x08 (the numbering
@@ -13,10 +18,12 @@ uint8_t imuProbeTries = 0;              // defined for every board so the extern
 static uint8_t imuAddr = 0x6B;   // QMI8658 SA0=high default; 0x6A if strapped low
 
 static bool wr(uint8_t reg, uint8_t val) {
+  i2cAssertOwner();
   Wire.beginTransmission(imuAddr); Wire.write(reg); Wire.write(val);
   return Wire.endTransmission() == 0;
 }
 static int rd(uint8_t reg) {
+  i2cAssertOwner();
   Wire.beginTransmission(imuAddr); Wire.write(reg);
   if (Wire.endTransmission(false) != 0) return -1;
   if (Wire.requestFrom((int)imuAddr, 1) != 1) return -1;
@@ -56,7 +63,7 @@ bool imuBegin() {
   // unconditional and overwrites it to +/-4g, aODR=5 (250Hz) a few lines down, so a value written
   // here would be dead before anything reads it. No board ever runs the accelerometer at 125Hz.
   wr(0x04, 0x53);   // CTRL3 (gyro): +/-512dps, gODR ~=112Hz -- validated on the Waveshare board
-  wr(0x08, 0x01);   // CTRL7: accel only (bit0); the gyro (~1mA) starts disabled -- onAnimEnter
+  wr(0x08, 0x01);   // CTRL7: accel only (bit0); the gyro (~1mA) starts disabled -- sensorReadTask
                     // enables it (imuGyroEnable) only for the modes that read it (Yin-Yang, Fluid, debug)
   delay(20);
   int16_t d; for (int i = 0; i < 3; i++) { imuReadAccel(&d, &d, &d); delay(10); }  // flush invalid startup samples
@@ -82,6 +89,7 @@ bool imuLatestGyro(int16_t* gx, int16_t* gy, int16_t* gz) {
 
 bool imuReadAccel(int16_t* ax, int16_t* ay, int16_t* az) {
   if (!imuPresent) return false;
+  i2cAssertOwner();
   Wire.beginTransmission(imuAddr); Wire.write(0x35);       // AccX_L, auto-increments through AccZ_H
   if (Wire.endTransmission(false) != 0) { pubAccelOk = false; return false; }
   if (Wire.requestFrom((int)imuAddr, 6) != 6) { pubAccelOk = false; return false; }
@@ -115,6 +123,7 @@ void imuGyroEnable(bool on) {
 
 bool imuReadGyro(int16_t* gx, int16_t* gy, int16_t* gz) {
   if (!imuPresent) return false;
+  i2cAssertOwner();
   Wire.beginTransmission(imuAddr); Wire.write(0x3B);       // GyrX_L, auto-increments through GyrZ_H
   if (Wire.endTransmission(false) != 0) { pubGyroOk = false; return false; }
   if (Wire.requestFrom((int)imuAddr, 6) != 6) { pubGyroOk = false; return false; }

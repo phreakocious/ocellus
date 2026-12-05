@@ -53,10 +53,15 @@ extern uint8_t imuProbeTries;           // attempts imuBegin() actually used; 0 
 // backtrace buttonReadTask -> imuTapPoll -> rd -> beginTransmission, identical to the field capture;
 // that task has since been split -- the button half drives no I2C, the sensor half owns the bus).
 // So the read_* entry points below are sensorReadTask-only, and loop() uses the imuLatest_* snapshots.
+// Enforced: sensorReadTask calls i2cClaim() first, and every Wire transaction in imu.cpp/touch.cpp
+// then asserts it runs on that task -- a stray call panics on its first run, not once in ~5h.
+// setup() drives the bus freely before the claim.
+void i2cClaim();
+void i2cAssertOwner();
 bool imuBegin();                        // true if QMI8658 found + accel/gyro configured
-bool imuReadAccel(int16_t* ax, int16_t* ay, int16_t* az);   // BUTTON TASK ONLY (I2C). raw signed counts, little-endian
-bool imuReadGyro(int16_t* gx, int16_t* gy, int16_t* gz);   // BUTTON TASK ONLY (I2C). signed counts, ZERO-RATE CORRECTED
-void imuGyroEnable(bool on);            // gyro draws ~1mA; onAnimEnter turns it on only for modes that read it
+bool imuReadAccel(int16_t* ax, int16_t* ay, int16_t* az);   // SENSOR TASK ONLY (I2C). raw signed counts, little-endian
+bool imuReadGyro(int16_t* gx, int16_t* gy, int16_t* gz);   // SENSOR TASK ONLY (I2C). signed counts, ZERO-RATE CORRECTED
+void imuGyroEnable(bool on);            // SENSOR TASK ONLY (I2C). gyro draws ~1mA; sensorReadTask turns it on (animWantsGyro) only for modes that read it
 
 // The zero-rate offset subtracted from every gyro sample above, in raw counts (64 LSB/dps). Per
 // chip, re-measured from each rest window while the gyro is on -- so at rest the corrected rate
@@ -65,7 +70,7 @@ void imuGyroEnable(bool on);            // gyro draws ~1mA; onAnimEnter turns it
 bool imuGyroBias(int16_t* gx, int16_t* gy, int16_t* gz);
 
 // Snapshots of the last successful read_*, published as a side effect of the calls above. No I2C, so
-// these are the ones loop() and the renderers call. Up to one button-task tick (20ms) stale, and the
+// these are the ones loop() and the renderers call. Up to one sensor-task tick (20ms) stale, and the
 // three axes are not latched as a group -- a reader can straddle two samples. Every consumer
 // integrates a rate or thresholds a tilt, so neither matters.
 // ponytail: no seqlock -- add one only if a consumer ever needs a coherent xyz triple.

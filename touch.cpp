@@ -48,6 +48,7 @@ void touchNoteInt() { g_intLatch = true; }
 static TouchStormGuard g_touchStorm;
 
 static int rd(uint8_t reg) {
+  i2cAssertOwner();
   Wire.beginTransmission(TOUCH_ADDR); Wire.write(reg);
   if (Wire.endTransmission(false) != 0) return -1;
   if (Wire.requestFrom((int)TOUCH_ADDR, 1) != 1) return -1;

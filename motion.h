@@ -115,7 +115,7 @@ inline bool shakeUpdate(ShakeDetector& s, float magG, uint32_t nowMs) {
 // spread exceeds GYRO_CAL_SPREAD is discarded and retried.
 // ponytail: a board rotating at a PERFECTLY steady rate for the whole window still calibrates its
 // own motion away -- inherent to zero-rate calibration, and it re-corrects the moment it rests.
-constexpr uint8_t GYRO_CAL_SKIP    = 8;    // ~160ms at the 50Hz button-task poll: CTRL7's gyro
+constexpr uint8_t GYRO_CAL_SKIP    = 8;    // ~160ms at the 50Hz sensor-task poll: CTRL7's gyro
                                            // publishes spin-up zeros for ~100ms after enable
 constexpr uint8_t GYRO_CAL_SAMPLES = 16;   // ~320ms of rest per window
 constexpr int32_t GYRO_CAL_SPREAD  = 128;  // 2 dps peak-to-peak; resting noise is a few counts
