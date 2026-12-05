@@ -1,17 +1,10 @@
-// Golden: packRgb565 must match config.html's copy AND tools/test_slide_convert.py. Run: node tools/test_slide_convert.mjs
-// NOTE: keep this function byte-identical to packRgb565 in config.html.
-function packRgb565(rgba) {
-  const out = new Uint8Array(240 * 240 * 2), R = 120;
-  for (let y = 0; y < 240; y++) for (let x = 0; x < 240; x++) {
-    const i = (y * 240 + x) * 4, o = (y * 240 + x) * 2;
-    let r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
-    const dx = x - 120 + 0.5, dy = y - 120 + 0.5;
-    if (dx * dx + dy * dy > R * R) { r = g = b = 0; }        // round crop
-    const v = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
-    out[o] = v & 0xFF; out[o + 1] = v >> 8;                  // little-endian
-  }
-  return out;
-}
+// Golden: config.html's packRgb565 must match tools/test_slide_convert.py. Run: node tools/test_slide_convert.mjs
+// Read from config.html itself -- a copy here could never fail when the page's function changed.
+import { readFileSync } from "fs";
+const html = readFileSync(new URL("../config.html", import.meta.url), "utf8");
+const src = html.match(/^function packRgb565\(rgba\) \{[\s\S]*?^\}$/m);
+if (!src) throw new Error("packRgb565 not found in config.html");
+const packRgb565 = new Function(src[0] + "\nreturn packRgb565;")();
 const rgba = new Uint8ClampedArray(240 * 240 * 4);
 const set = (x, y, r, g, b) => { const i = (y * 240 + x) * 4; rgba[i] = r; rgba[i+1] = g; rgba[i+2] = b; rgba[i+3] = 255; };
 set(120, 120, 248, 0, 0); set(10, 120, 0, 252, 0);
