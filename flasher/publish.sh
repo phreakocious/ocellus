@@ -18,6 +18,13 @@ BUILD="../.pio/build/esp32-s3-touch-128"
 BOOT0="$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"
 REMOTE="nullphase.net:nullphase/oc/flash/"
 
+# A public image must reproduce from git. Untracked files count: src_dir = . compiles any stray .cpp.
+if [ -n "$(git -C .. status --porcelain)" ]; then
+  git -C .. status --short
+  echo "publish.sh: refusing an uncommitted tree -- commit or stash first" >&2
+  exit 1
+fi
+
 "$PIO/pio" run -d .. -e esp32-s3-touch-128
 
 # One image at 0x0. Offsets are the Arduino-ESP32 defaults; --flash_mode/freq keep
@@ -29,11 +36,17 @@ REMOTE="nullphase.net:nullphase/oc/flash/"
   0xe000  "$BOOT0" \
   0x10000 "$BUILD/firmware.bin"
 
+# platformio.ini's -ffile-prefix-map keeps framework __FILE__ paths out; prove it held.
+if grep -qaF "$HOME" ocellus.bin; then
+  echo "publish.sh: ocellus.bin contains $HOME -- refusing to publish a local path" >&2
+  exit 1
+fi
+
 # Stamp the flasher version with the same `git describe --tags --always --dirty` that
 # tools/version_stamp.py bakes into the firmware (catalog `fw` / debug screen), so the
 # esp-web-tools dialog and the device it just flashed always agree on identity. Repo
 # manifest.json stays "dev"; only the deployed copy is stamped.
-# -dirty flags a build made from uncommitted changes (won't reproduce from git).
+# The clean-tree guard above means -dirty never appears here; the flag stays for parity.
 VER="$(git -C .. describe --tags --always --dirty)"
 MANIFEST="$(mktemp)"; trap 'rm -f "$MANIFEST"' EXIT
 sed "s/\"version\": *\"[^\"]*\"/\"version\": \"$VER\"/" manifest.json > "$MANIFEST"
