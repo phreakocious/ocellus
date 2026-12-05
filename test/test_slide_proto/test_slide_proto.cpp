@@ -86,6 +86,16 @@ void test_del_compacts() {
   TEST_ASSERT_EQUAL_UINT8(2, s.slides[0][0]);    // old index 1 slid down to 0
 }
 
+void test_begin_past_the_end_is_refused() {
+  FakeStore s; s.slides[0] = {1}; SlideUpload up; bool isUp, chg;
+  std::string r = handleSlideLine("{\"cmd\":\"slide_begin\",\"index\":5}", s, up, isUp, chg);
+  TEST_ASSERT_TRUE(r.find("bad index") != std::string::npos);   // a gap list() would never cross
+  TEST_ASSERT_FALSE(up.active); TEST_ASSERT_FALSE(isUp); TEST_ASSERT_FALSE(s.tmpOpen);
+  r = handleSlideLine("{\"cmd\":\"slide_begin\",\"index\":1}", s, up, isUp, chg);   // == count appends
+  TEST_ASSERT_TRUE(r.find("slide_ack") != std::string::npos);
+  TEST_ASSERT_TRUE(up.active);
+}
+
 void test_is_slide_cmd() {
   TEST_ASSERT_TRUE(isSlideCmd("{\"cmd\":\"slide_begin\",\"index\":0}"));
   TEST_ASSERT_FALSE(isSlideCmd("{\"cmd\":\"get\"}"));
@@ -105,6 +115,7 @@ int main(int, char**) {
   RUN_TEST(test_out_of_order_seq_aborts);
   RUN_TEST(test_short_upload_end_aborts);
   RUN_TEST(test_del_compacts);
+  RUN_TEST(test_begin_past_the_end_is_refused);
   RUN_TEST(test_is_slide_cmd);
   RUN_TEST(test_is_slide_cmd_matches_cmd_value_only);
   return UNITY_END();

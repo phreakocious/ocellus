@@ -51,6 +51,8 @@ std::string handleSlideLine(const std::string& line, SlideStore& store, SlideUpl
   if (cmd == "slide_begin") {
     int idx = d["index"].is<int>() ? d["index"].as<int>() : -1;
     if (idx < 0 || idx >= SLIDE_MAX) return err("bad index");
+    // The store is dense: a slide past the end would be stored behind a gap list() never crosses.
+    { SlideMeta m[SLIDE_MAX]; if (idx > store.list(m, SLIDE_MAX)) return err("bad index"); }
     if (up.active) store.abortTmp(up.index);        // a prior upload never ended; drop it
     if (!store.beginTmp(idx)) { up.active = false; isUpload = false; return err("fs begin"); }
     // Field-by-field, not aggregate brace-init: SlideUpload has default member
