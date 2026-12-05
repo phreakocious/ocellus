@@ -281,7 +281,8 @@ def main():
         size = flash_size(port)
         if size != tgt["flash"]:
             sys.exit(f"{port} reports {size or 'no'} flash, but {args.target} expects {tgt['flash']} -- "
-                     f"wrong target? (4MB = s3-zero or c3, 8MB = s3)")
+                     f"wrong target? (4MB = s3-zero or c3, 8MB = s3). Nothing was written; a bench "
+                     f"DevKitC now sits in its bootloader until replugged.")
 
     # nobuild: plain -t upload recompiles any source newer than the last build, --no-build or not.
     up = [PIO, "run", "-e", tgt["env"]] + (["-t", "nobuild"] if args.no_build else []) + ["-t", "upload"]
@@ -295,7 +296,8 @@ def main():
     back = args.port if (args.port and args.port in ports()) else find_port(args.target == "s3-touch", wait=15.0)
     # --port and the ship board's descriptor match prove only that a port exists: a reply proves it booted.
     if not back or not probe(back, wait=15.0):
-        sys.exit(f"Flashed, but {back or 'no port'} has not answered the config protocol -- check the board.")
+        sys.exit(f"Flashed, but {back or 'no port'} has not answered the config protocol -- check the board "
+                 f"(the bench DevKitC stays halted after any esptool reset until it is replugged).")
     print(f"OK -- back up at {back}")
     if args.anim is not None:
         v = send_anim(back, args.anim)
