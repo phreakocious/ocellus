@@ -348,7 +348,7 @@ void test_mid_band_reads_only_its_bins() {
 void test_score_is_the_rising_test() {
   // The invariant the whole design rests on: score(v) > 0 is EXACTLY update()'s level+rise test.
   // If someone edits one and not the other, this fails. Steps are 200ms apart so the refractory
-  // window (120ms) never blocks a fire and can't confound the comparison.
+  // window (120ms) never blocks a fire and can't skew the comparison.
   BeatDetector b;
   const uint8_t seq[] = {10, 12, 200, 30, 10, 60, 61, 180, 179, 250, 5};
   uint32_t t = 1000;

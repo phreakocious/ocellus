@@ -356,7 +356,7 @@ async function render() {
   // if that ever bites, round-trip the full CatRenderState and send a per-frame delta instead.
   if (play) q.set('advanceMs', Math.min(performance.now() - playT0, 600000));   // real catAdvance server-side
   // relative, not '/render': behind a reverse proxy the page lives under a path prefix
-  // (nullphase /catss/), and a root-absolute fetch escapes the proxy. Relative resolves
+  // (e.g. /catss/), and a root-absolute fetch escapes the proxy. Relative resolves
   // against the document, so it works at localhost:8484/ and behind any prefix alike.
   // The try covers the whole network phase (fetch AND body read): either rejects when
   // cat_tune.py is mid-restart rebuilding the binary, and an uncaught rejection killed the

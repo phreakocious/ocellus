@@ -80,7 +80,7 @@ std::vector<uint16_t> paletteStops(uint8_t id, const std::vector<Palette>& custo
     case 2: return { hexToRgb565("#ff0000"), hexToRgb565("#ff7700"), hexToRgb565("#ffdd00") }; // Fire
     case 3: return { hexToRgb565("#001a66"), hexToRgb565("#00ccff"), hexToRgb565("#ffffff") }; // Ice
     case 4: return { hexToRgb565("#1a1a1a"), hexToRgb565("#ffffff") };                     // Mono
-    // From spiralSquared/collatz _palettes; cyclic (last stop loops back toward the first).
+    // Cyclic: the last stop loops back toward the first.
     case 5: return { hexToRgb565("#0a051e"), hexToRgb565("#280a50"), hexToRgb565("#781478"), hexToRgb565("#ff1e78"), hexToRgb565("#ff50c8"), hexToRgb565("#00dcff"), hexToRgb565("#14ffc8"), hexToRgb565("#7828b4") }; // Synthwave
     case 6: return { hexToRgb565("#440154"), hexToRgb565("#3b528b"), hexToRgb565("#21918c"), hexToRgb565("#35b779"), hexToRgb565("#5ec962"), hexToRgb565("#a3db3a"), hexToRgb565("#fde725"), hexToRgb565("#782846") }; // Viridis
     case 7: return { hexToRgb565("#0d0887"), hexToRgb565("#5402a3"), hexToRgb565("#9e0187"), hexToRgb565("#d5414e"), hexToRgb565("#f89516"), hexToRgb565("#f0f921"), hexToRgb565("#965064") };                          // Plasma
