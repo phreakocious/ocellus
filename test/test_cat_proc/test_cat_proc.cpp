@@ -1355,15 +1355,39 @@ void test_forehead_ticks_follow_spherical_meridian_arcs() {
 }
 
 // Every eye facing test above exercises the BAKED CF_EYE constant (k=0.62), never the live feat
-// `catRender` actually derives from `catEyeK` (k=0.592) at cat_proc.h:1167-1173 -- so the value
-// that ships had no direct coverage (final review, 2026-07-29). Reproduce that derivation here and
-// pin the one property it exists for: front-on separation is ~2*catEyeK*hr, not 2*0.62*hr.
-void test_eye_separation_uses_the_live_catEyeK_derivation() {
-  float esa = catEyeK / CF_EYE.ce;
-  CatFeat fe = { CF_EYE.ce, esa, sqrtf(1.0f - esa * esa) };
-  CatTurn t = catTurn(0.0f);
-  CatAz eL = catAz(28.0f, t, fe, -1.0f), eR = catAz(28.0f, t, fe, 1.0f);
-  TEST_ASSERT_FLOAT_WITHIN(0.5f, 2.0f * catEyeK * 28.0f, eR.x - eL.x);
+// `catRender` derives from `catEyeK` (k=0.592) -- so the value that ships had no direct coverage
+// (final review, 2026-07-29). This measures it on the raster instead of re-deriving it: front-on,
+// the eye blobs' centres sit 2*catEyeK*hr*cos(tilt) apart. One render cannot tell 0.592 from 0.62
+// (the gap is ~1.3 cells and integer rounding moves it up to 1), so it sweeps hr 20..28 and
+// compares the sums; the tolerance is half the distance to the baked constant's prediction.
+void test_rendered_eye_separation_follows_catEyeK() {
+  float measured = 0.0f, want = 0.0f, baked = 0.0f;
+  for (int i = 0; i <= 8; i++) {
+    CatPreset p = CAT_PRESET[0]; p.headSize = 1.0f + 0.05f * (float)i;
+    CatRenderState s; catInit(s);
+    s.headYaw = s.headYawTarget = 0.0f;                  // front-on: both eyes visible, same fore
+    catRender(G.g, p, s, nullptr);
+    CatPose q = catEval(p, s);
+    const float hr = (float)(int)(q.headR * p.headSize + 0.5f);
+    int x0 = CAT_GW, x1 = -1;                            // CI_EYE only: CI_HILITE also lights the muzzle and
+                                                         // chest, and the catchlight never reaches the eye's rim
+    for (int y = 0; y < CAT_GH; y++) for (int x = 0; x < CAT_GW; x++)
+      if (G.g[y][x] == CI_EYE) { if (x < x0) x0 = x; if (x > x1) x1 = x; }
+    TEST_ASSERT_TRUE(x1 > x0);
+    const int mid = (x0 + x1) / 2;
+    int lo[2] = { CAT_GW, CAT_GW }, hi[2] = { -1, -1 };  // per eye, split at the pair's midpoint
+    for (int y = 0; y < CAT_GH; y++) for (int x = 0; x < CAT_GW; x++)
+      if (G.g[y][x] == CI_EYE) {
+        int e = x > mid;
+        if (x < lo[e]) lo[e] = x;
+        if (x > hi[e]) hi[e] = x;
+      }
+    TEST_ASSERT_TRUE(hi[0] >= 0 && hi[1] >= 0);          // two eyes, not one blob
+    measured += 0.5f * (float)(lo[1] + hi[1]) - 0.5f * (float)(lo[0] + hi[0]);
+    want  += 2.0f * catEyeK * hr * cosf(q.tilt);
+    baked += 2.0f * CF_EYE.ce * CF_EYE.sa * hr * cosf(q.tilt);
+  }
+  TEST_ASSERT_FLOAT_WITHIN(0.5f * (baked - want), want, measured);
 }
 
 // The burial invariant: a sphere feature can never leave the head circle, at any yaw.
@@ -1836,7 +1860,7 @@ int main(int, char**) {
   RUN_TEST(test_feat_table_matches_its_derivation);
   RUN_TEST(test_facing_zero_is_the_old_expression);
   RUN_TEST(test_forehead_ticks_follow_spherical_meridian_arcs);
-  RUN_TEST(test_eye_separation_uses_the_live_catEyeK_derivation);
+  RUN_TEST(test_rendered_eye_separation_follows_catEyeK);
   RUN_TEST(test_facing_features_stay_inside_the_skull);
   RUN_TEST(test_facing_vanishes_only_at_its_own_rim);
   RUN_TEST(test_face_layout_at_shipped_yaws);
