@@ -24,6 +24,7 @@
 #include "audio.h"
 #include "imu.h"
 #include "touch.h"
+#include "flush_clock.h"
 #include "battery.h"
 #include "fluid.h"
 #include "slide_proto.h"
@@ -192,6 +193,9 @@ static uint8_t  gCarouselApplied = 0xFF;  // last id THIS carousel applied; comp
 static bool     gCarouselMoved = false;   // has the user actually scrubbed since opening?
 static const uint32_t CAROUSEL_HIDE_MS = 2000;
 static const uint32_t CAROUSEL_STUCK_MS = 30000;  // a single touch held this long is a wedged bus, not a gesture
+static uint16_t gFlushMhz = 0;              // {"cmd":"flushmhz"}: 0 = pick per frame (flush_clock.h), 80/160/240 = forced; RAM-only
+static uint16_t gFlushClk = 240;            // the clock the last flush ran at, for the [prof] line
+static uint32_t gFlushUsAt[3] = {0, 0, 0};  // last measured flush at 80/160/240 MHz (flush_clock.h)
 
 void pollConfigSerial() {
   if (Serial.available()) gHostRxMs = millis();   // any RX byte re-arms the host window (see hostActive)
@@ -252,6 +256,13 @@ void pollConfigSerial() {
         int mhz = (p != std::string::npos) ? atoi(g_rxbuf.c_str() + g_rxbuf.find(':', p) + 1) : 0;
         if (mhz == 80 || mhz == 160 || mhz == 240) setCpuFrequencyMhz(mhz);   // >=80 keeps APB at 80MHz, so UART baud / SPI / LEDC timing are untouched
         Serial.printf("{\"type\":\"cpumhz\",\"mhz\":%d}\n", (int)getCpuFrequencyMhz());
+        g_rxbuf.clear(); continue;
+      }
+      if (g_rxbuf.find("\"cmd\":\"flushmhz\"") != std::string::npos) {   // {"cmd":"flushmhz","mhz":240} -> meter A/B of the flush clock; 0 = pick per frame (the default), not persisted
+        size_t p = g_rxbuf.find("\"mhz\"");
+        int mhz = (p != std::string::npos) ? atoi(g_rxbuf.c_str() + g_rxbuf.find(':', p) + 1) : -1;
+        if (mhz == 0 || mhz == 80 || mhz == 160 || mhz == 240) gFlushMhz = (uint16_t)mhz;
+        Serial.printf("{\"type\":\"flushmhz\",\"mhz\":%d}\n", (int)gFlushMhz);
         g_rxbuf.clear(); continue;
       }
 #if OCELLUS_AUDIO
@@ -5212,10 +5223,10 @@ static void profTick(uint8_t id, uint32_t renderUs, uint32_t flushUs) {
   // radio is gated off there by design (battery).
   static uint32_t winPkt = 0;
   uint32_t pkt = gAudioRxCount;   // audio-off builds read the parked 0 (see the ensureRadio stub block)
-  if (n) Serial.printf("[prof] id=%u fps=%lu render %lu/%lu us  flush %lu/%lu us  (avg/max)  pkt/s %lu  heap %lu\n",
+  if (n) Serial.printf("[prof] id=%u fps=%lu render %lu/%lu us  flush %lu/%lu us  (avg/max)  pkt/s %lu  heap %lu  fclk %u\n",
                        id, (unsigned long)n, (unsigned long)(rSum / n), (unsigned long)rMax,
                        (unsigned long)(fSum / n), (unsigned long)fMax,
-                       (unsigned long)(pkt - winPkt), (unsigned long)ESP.getFreeHeap());
+                       (unsigned long)(pkt - winPkt), (unsigned long)ESP.getFreeHeap(), (unsigned)gFlushClk);
 #if defined(BOARD_WAVESHARE_128)
   // TEMP INSTRUMENTATION -- REVERT ME. Rides profTick's existing 1s window so it needs no second timer.
   // Read it against what your finger did: polls/s should be ~50 (sensorReadTask's 20ms tap cadence) and
@@ -5803,7 +5814,20 @@ void loop() {
   // would break config.html in exactly the static modes. A host can only exist over the USB cable,
   // so skip only on battery. usbPowered()'s voltage latch errs toward "usb", i.e. toward flushing.
   // Bench-verify the battery path with {"cmd":"batsim","mv":3600} -- and expect the deafness.
-  if (!gFbUnchanged || overlay || gPanelOverlay || gBatt.usbPowered()) canvas->flush();
+  if (!gFbUnchanged || overlay || gPanelOverlay || gBatt.usbPowered()) {
+    // Flush clock (flush_clock.h): the flush busy-waits on its DMA, so it runs at the slowest clock that
+    // still leaves this frame its nap -- ~6.5 mA in eye 0, fps unchanged. Full clock while the radio is up
+    // (ESP-NOW RX) or when cpumhz has moved the base clock for an A/B.
+    uint32_t base = getCpuFrequencyMhz();
+    uint16_t clk = gFlushMhz;
+    if (!clk) clk = (base == 240 && !radioOn) ? flushClockPick((int32_t)(nextFrameTime - millis()) * 1000, gFlushUsAt) : base;
+    if (clk != base) setCpuFrequencyMhz(clk);
+    uint32_t t0 = micros();
+    canvas->flush();
+    gFlushUsAt[flushClockIndex(clk)] = micros() - t0;
+    if (clk != base) setCpuFrequencyMhz(base);
+    gFlushClk = clk;
+  }
   gPanelOverlay = overlay;
   if (pipDrawn) clipPipRestore();         // canvas back to clean before the next render
   profTick(id, tFlush - tRender, micros() - tFlush);   // clear+render vs push-to-panel
