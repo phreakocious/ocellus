@@ -32,6 +32,14 @@ inline TouchGesture touchRotateGesture(TouchGesture g, uint8_t rot) {
   }
 }
 
+// Mode navigation is a PHYSICAL direction, not a screen-space one. Yin-Yang and Fluid lock rotation 0
+// at entry while the auto-flip modes follow gravity, so on a board resting at gravity rotation 2 one
+// swipe meant "next" in Yin-Yang and "prev" in Slideshow, and swiping looped between the two
+// (2026-12-07). Re-express touchPoll()'s screen-space gesture in the gravity frame.
+inline TouchGesture touchNavGesture(TouchGesture g, uint8_t screenRot, uint8_t gravityRot) {
+  return touchRotateGesture(g, (screenRot == 2) != (gravityRot == 2) ? 2 : 0);
+}
+
 // Rotation currently applied to the panel (0 or 2), written by setPanelRotation() in main.cpp.
 // Declared here because it is a property of the display that every touch consumer needs; it
 // used to live in treatcat.h, which was the wrong home for it.

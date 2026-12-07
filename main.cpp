@@ -1181,6 +1181,7 @@ void sensorReadTask(void *pvParameters) {
       if (wantGyro != gyroOn) { gyroOn = wantGyro; imuGyroEnable(wantGyro); }
       if (wantGyro) { int16_t gx, gy, gz; if (!imuReadGyro(&gx, &gy, &gz)) g_gyroFailCount++; }
     }
+    if (tg != TOUCH_NONE && imuPresent) tg = touchNavGesture(tg, gAppliedRot, imuRotation());   // swipes navigate physically (touch.h)
     if (tg != TOUCH_NONE) { g_lastGesture = (int)tg; g_lastGestureMs = millis(); }  // for the sensor-debug screen
     switch (tg) {
       case TOUCH_SWIPE_UP:
