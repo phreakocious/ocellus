@@ -25,6 +25,7 @@
 #include "imu.h"
 #include "touch.h"
 #include "flush_clock.h"
+#include "frame_pace.h"
 #include "battery.h"
 #include "fluid.h"
 #include "slide_proto.h"
@@ -5711,7 +5712,7 @@ void loop() {
     }
     return;
   }
-  nextFrameTime = now + frameDelay;   // 0 => uncapped (flush-bound) for audio modes
+  nextFrameTime = nextFrameDeadline(now, nextFrameTime, frameDelay);   // frame_pace.h; 0 => uncapped for audio modes
   uint32_t sleepMs = (uint32_t)gConfig.sleepMin * 60000UL;
   // millis() (fresh, monotonic >= lastInteractionTime), NOT the loop-top `now` snapshot: a switch applied
   // this iteration sets lastInteractionTime to a later millis(), so `now - lastInteractionTime` underflowed
