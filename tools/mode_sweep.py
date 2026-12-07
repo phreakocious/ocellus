@@ -23,7 +23,7 @@ to lastid after a 10s debounce, so the board will come up in the last mode swept
 import argparse, json, re, statistics, sys, time
 
 PROF_RE = re.compile(r"fps=(?P<fps>\d+)\s+render\s+(?P<render>\d+)/\d+\s+us"
-                     r"\s+flush\s+(?P<flush>\d+)/\d+\s+us")
+                     r"\s+flush\s+(?P<flush>\d+)/\d+\s+us(?:.*?\bfclk (?P<fclk>\d+))?")   # fclk: firmware since bfa1a1d
 
 def rpc(ser, obj, want, tries=6, timeout=3.0):
     for _ in range(tries):
@@ -44,7 +44,7 @@ def rpc(ser, obj, want, tries=6, timeout=3.0):
 
 def sample(ser, secs):
     """Collect [prof] lines for `secs` and return medians. One line/sec, so secs ~= sample count."""
-    r, f, fps = [], [], []
+    r, f, fps, fclk = [], [], [], set()
     t0 = time.time()
     while time.time() - t0 < secs:
         line = ser.readline()
@@ -58,12 +58,14 @@ def sample(ser, secs):
         fps.append(int(m.group("fps")))
         r.append(int(m.group("render")))
         f.append(int(m.group("flush")))
+        if m.group("fclk"): fclk.add(int(m.group("fclk")))
     med = lambda v: statistics.median(v) if v else None
     # min/max are load-bearing, not decoration. Wormhole (id 33) swings 2572-6893 us WITHIN its own
     # cycle; two 5s windows at different phases faked a 1.41x "uptime step" that a 90s sample showed
     # running the other way (measured 2026-08-24). A median with no spread beside it cannot be
     # trusted, and compare() below refuses to call a step when the ranges overlap.
     return {"render_us": med(r), "flush_us": med(f), "fps": med(fps), "n": len(r),
+            "fps_min": min(fps) if fps else None, "fclk": sorted(fclk),
             "render_min": min(r) if r else None, "render_max": max(r) if r else None}
 
 def sweep(port, label, dwell, settle):
@@ -86,7 +88,7 @@ def sweep(port, label, dwell, settle):
         s.update(id=m["id"], name=m["name"], secs=round(time.time() - t0, 1))
         out.append(s)
         print(f"  id={s['id']:<3} {s['name']:<20} render={s['render_us']} fps={s['fps']} "
-              f"@{s['secs']}s", file=sys.stderr)
+              f"fclk={s['fclk']} @{s['secs']}s", file=sys.stderr)
     ser.close()
     return {"label": label, "fw": cat.get("fw"), "port": port, "modes": out}
 
