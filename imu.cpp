@@ -2,10 +2,16 @@
 #include <Wire.h>
 #include <cassert>
 #include "imu.h"
+#include "soc/i2c_struct.h"
 
 static TaskHandle_t i2cOwner = nullptr;   // null until sensorReadTask claims the bus
 void i2cClaim() { i2cOwner = xTaskGetCurrentTaskHandle(); }
 void i2cAssertOwner() { assert(!i2cOwner || xTaskGetCurrentTaskHandle() == i2cOwner); }
+void i2cArmTimeout() {
+#if defined(BOARD_WAVESHARE_128)          // the only board with I2C devices; the C3's i2c_dev_t has no `to`
+  I2C0.to.val = (1u << 5) | 21;          // time_out_en | 2^21 cycles; the bus is idle here (one owner)
+#endif
+}
 
 // Waveshare ESP32-S3-Touch-LCD-1.28: QMI8658 IMU + CST816 touch share I2C on SDA=6 / SCL=7.
 // Register map is sequential: CTRL1=0x02, CTRL2=0x03, CTRL3=0x04 ... CTRL7=0x08 (the numbering
@@ -18,12 +24,12 @@ uint8_t imuProbeTries = 0;              // defined for every board so the extern
 static uint8_t imuAddr = 0x6B;   // QMI8658 SA0=high default; 0x6A if strapped low
 
 static bool wr(uint8_t reg, uint8_t val) {
-  i2cAssertOwner();
+  i2cAssertOwner(); i2cArmTimeout();
   Wire.beginTransmission(imuAddr); Wire.write(reg); Wire.write(val);
   return Wire.endTransmission() == 0;
 }
 static int rd(uint8_t reg) {
-  i2cAssertOwner();
+  i2cAssertOwner(); i2cArmTimeout();
   Wire.beginTransmission(imuAddr); Wire.write(reg);
   if (Wire.endTransmission(false) != 0) return -1;
   if (Wire.requestFrom((int)imuAddr, 1) != 1) return -1;
@@ -45,7 +51,9 @@ bool imuBegin() {
   // variable wait -- so the ~1.27s lives below the Arduino layer, where _timeOutMillis never
   // reaches. esp32-hal-i2c.c:225 also takes the per-bus mutex at portMAX_DELAY before the timeout
   // applies at all, though with one bus owner that cannot be what is blocking here.
-  // Eliminated: frame-gap light sleep (bounded by `gap` to one frame, ~33ms, main.cpp:5577).
+  // Found 2026-12-06: the constant is i2c_master_cmd_begin()'s 1000-tick floor, and the frame-gap
+  // nap stretches it (light sleep advances millis but not the tick). What bounds it now is
+  // i2cArmTimeout() (imu.h), not this.
   Wire.setTimeOut(10);
   for (imuProbeTries = 1; ; imuProbeTries++) {
     for (uint8_t a : {0x6B, 0x6A}) {        // probe both possible addresses
@@ -89,7 +97,7 @@ bool imuLatestGyro(int16_t* gx, int16_t* gy, int16_t* gz) {
 
 bool imuReadAccel(int16_t* ax, int16_t* ay, int16_t* az) {
   if (!imuPresent) return false;
-  i2cAssertOwner();
+  i2cAssertOwner(); i2cArmTimeout();
   Wire.beginTransmission(imuAddr); Wire.write(0x35);       // AccX_L, auto-increments through AccZ_H
   if (Wire.endTransmission(false) != 0) { pubAccelOk = false; return false; }
   if (Wire.requestFrom((int)imuAddr, 6) != 6) { pubAccelOk = false; return false; }
@@ -123,7 +131,7 @@ void imuGyroEnable(bool on) {
 
 bool imuReadGyro(int16_t* gx, int16_t* gy, int16_t* gz) {
   if (!imuPresent) return false;
-  i2cAssertOwner();
+  i2cAssertOwner(); i2cArmTimeout();
   Wire.beginTransmission(imuAddr); Wire.write(0x3B);       // GyrX_L, auto-increments through GyrZ_H
   if (Wire.endTransmission(false) != 0) { pubGyroOk = false; return false; }
   if (Wire.requestFrom((int)imuAddr, 6) != 6) { pubGyroOk = false; return false; }
