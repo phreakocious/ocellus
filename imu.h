@@ -58,6 +58,13 @@ extern uint8_t imuProbeTries;           // attempts imuBegin() actually used; 0 
 // setup() drives the bus freely before the claim.
 void i2cClaim();
 void i2cAssertOwner();
+// Arms the I2C peripheral's own timeout. Called before every Wire transaction, next to
+// i2cAssertOwner(): IDF 4.4.7's i2c_hw_fsm_reset() restores the timeout's value but never its
+// time_out_en bit (only the bus-timing setter writes that), so the first stall disarms it for good.
+// Armed, a hung STOP ends in ~113 ms of awake time (measured at 100 and 400 kHz) instead of the
+// driver's 1000-tick floor, ~1.24 s once the frame-gap nap stretches it. The QMI8658 still holds
+// SDA after that; the next read frees it.
+void i2cArmTimeout();
 bool imuBegin();                        // true if QMI8658 found + accel/gyro configured
 bool imuReadAccel(int16_t* ax, int16_t* ay, int16_t* az);   // SENSOR TASK ONLY (I2C). raw signed counts, little-endian
 bool imuReadGyro(int16_t* gx, int16_t* gy, int16_t* gz);   // SENSOR TASK ONLY (I2C). signed counts, ZERO-RATE CORRECTED

@@ -41,6 +41,20 @@ void test_tap_and_none_are_never_rotated() {
   TEST_ASSERT_EQUAL_INT(TOUCH_NONE, touchRotateGesture(TOUCH_NONE, 2));
 }
 
+// The 2026-12-07 loop: a board resting at gravity rotation 2, Yin-Yang locked at screen rotation 0,
+// Slideshow following gravity at 2. Every physical swipe must navigate the same way in every frame.
+void test_nav_gesture_is_physical_in_every_screen_frame() {
+  const TouchGesture phys[] = {TOUCH_SWIPE_LEFT, TOUCH_SWIPE_RIGHT, TOUCH_SWIPE_UP, TOUCH_SWIPE_DOWN, TOUCH_TAP};
+  const uint8_t rots[] = {0, 2};
+  for (TouchGesture p : phys)
+    for (uint8_t grav : rots)
+      for (uint8_t screen : rots) {
+        const TouchGesture panel = touchRotateGesture(p, grav);         // what the CST816S reports
+        const TouchGesture screenSpace = touchRotateGesture(panel, screen);   // what touchPoll() returns
+        TEST_ASSERT_EQUAL_INT(p, touchNavGesture(screenSpace, screen, grav));
+      }
+}
+
 // imuRotation() only ever returns 0 or 2, but a stale or garbage value must not corrupt
 // coordinates -- anything that is not 2 is the identity.
 void test_unexpected_rotation_is_identity() {
@@ -124,6 +138,7 @@ int main() {
   RUN_TEST(test_rotation_two_swaps_horizontal_gestures);
   RUN_TEST(test_rotation_two_swaps_vertical_gestures);
   RUN_TEST(test_tap_and_none_are_never_rotated);
+  RUN_TEST(test_nav_gesture_is_physical_in_every_screen_frame);
   RUN_TEST(test_unexpected_rotation_is_identity);
   RUN_TEST(test_partial_read_leaves_retained_point_untouched);
   RUN_TEST(test_full_read_normalizes_exactly_once);
