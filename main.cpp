@@ -4069,9 +4069,10 @@ void renderEffect(int effect, uint32_t now) {
 
 void drawEyelids(uint32_t now, int cx, int cy, int LR, bool square = false) {  // LR = lid radius; square = box eye
   static uint32_t nextBlink = 0, blinkStart = 0, nextExpr = 0;   // shortcut: absolute compares, see updateNameGlitch
-  static EyeMood lidMood = MOOD_CALM;                            // re-pick at once when a newer mood comes or goes;
-  if (eyeMood != lidMood) {                                      // v1.1's four keep v1.1's timing
-    if (eyeMood > MOOD_DROWSY || lidMood > MOOD_DROWSY) nextExpr = now;
+  static EyeMood lidMood = MOOD_CALM;                            // re-pick when a newer mood comes or goes, on the
+  static bool lidRepick = false;                                 // first frame no jitter/event/glance holds the lids
+  if (eyeMood != lidMood) {                                      // (a flag: those branches push nextExpr every frame);
+    if (eyeMood > MOOD_DROWSY || lidMood > MOOD_DROWSY) lidRepick = true;   // v1.1's four keep v1.1's timing
     lidMood = eyeMood;
   }
   static int topRest = 40, botRest = 12, topTar = 40, botTar = 12;  // lid intrusion, % of LR (100 = to equator)
@@ -4090,7 +4091,8 @@ void drawEyelids(uint32_t now, int cx, int cy, int LR, bool square = false) {  /
     nextExpr = now + random(700, 1400);                                                   // hold the wide-eyed look ~1s after
   }
   else if (sideEye) { topTar = 50; botTar = 28; nextExpr = now + random(2000, 3500); }  // narrowed, skeptical stare
-  else if (now >= nextExpr) {
+  else if (now >= nextExpr || lidRepick) {
+    lidRepick = false;
     chooseMoodExpression(topTar, botTar, topShape, botShape);
     nextExpr = now + (botShape == LID_SMILE ? random(1500, 3000)   // a smile is brief
                     : eyeMood == MOOD_CURIOUS ? random(2200, 6200)
