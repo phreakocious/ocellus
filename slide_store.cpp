@@ -29,8 +29,11 @@ int LittleFsSlideStore::list(SlideMeta* out, int max) {
   int n = 0;
   for (int i = 0; i < max; i++) {
     char r[24]; rawPath(r, sizeof r, i);
+    // exists() first: the core logs every failed open() at [E] level straight to the UART, which
+    // splits whatever line Serial is mid-way through sending -- and this probe fails once per list.
+    if (!LittleFS.exists(r)) break;   // dense: first gap ends the list
     File f = LittleFS.open(r, "r");
-    if (!f) break;                 // dense: first gap ends the list
+    if (!f) break;
     if (out) { out[n].index = i; out[n].bytes = (uint32_t)f.size(); }
     n++; f.close();
   }
@@ -41,8 +44,7 @@ bool LittleFsSlideStore::del(int i) {
   if (!LittleFS.remove(r)) return false;
   for (int k = i + 1; k < SLIDE_MAX; k++) {   // compact higher indices down
     char a[24], b[24]; rawPath(a, sizeof a, k); rawPath(b, sizeof b, k - 1);
-    File f = LittleFS.open(a, "r"); bool exists = (bool)f; if (f) f.close();
-    if (!exists) break;
+    if (!LittleFS.exists(a)) break;   // exists(), not open(): see list()
     LittleFS.rename(a, b);
   }
   return true;
