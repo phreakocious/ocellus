@@ -4222,6 +4222,10 @@ static void drawBloodshot(int cx, int cy, int R, uint8_t alpha, uint32_t seed) {
 
 void renderEye(int theme, uint32_t now) {
     eyeMood = resolveMood(eyeMoodBase, gTemper.state(now));    // scared/annoyed override the personality
+    static EyeMood shownMood = MOOD_COUNT;                       // one line per change: the panel cannot show
+    if (eyeMood != shownMood) {                                 // 1 or 2 pokes; a log can (and an entry's personality, if new)
+      Serial.printf("[eye] mood %s\n", moodName(eyeMood)); shownMood = eyeMood;
+    }
     if (gTemper.takeExitRoll() && eyeEvent == EV_NONE) { eyeEvent = EV_ROLL; eventStart = now; }   // annoyed, then "fine, whatever"
     if (eyeEvent == EV_ROLL) {                                   // scripted: iris/pupil roll in place (ball + lids stay put)
       if (now - eventStart >= ROLL_MS) { curX = curY = 120; finishEyeEvent(now, 400); }
