@@ -5638,7 +5638,7 @@ void loop() {
     gBatt.feed(gBatSimMv ? gBatSimMv : readBatteryMv(), millis());
     if (gBatt.state() != prevB) {
       backlightSet(effectiveBrightness());
-      if (gBatt.state() == BATT_LOW && currentAnimId < EYE_COUNT) eyeMood = MOOD_DROWSY;
+      if (gBatt.state() == BATT_LOW && currentAnimId < EYE_COUNT) eyeMoodBase = MOOD_DROWSY;   // the base: renderEye re-resolves eyeMood every frame
     }
     // USB power = desk toy: refresh the idle timer so sleepMin never fires while plugged in, and
     // unplugging starts a FRESH sleepMin window (a stale timer would sleep the toy the instant
