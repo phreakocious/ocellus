@@ -25,6 +25,7 @@
 #include "imu.h"
 #include "touch.h"
 #include "eye_lid.h"
+#include "eye_mood.h"
 #include "battery.h"
 #include "fluid.h"
 #include "slide_proto.h"
@@ -466,8 +467,8 @@ int rareDirX = 1, rareDirY = 0;                // EV_WANDER_OFF scroll direction
 uint8_t driftIrisAng = 0, driftPupilAng = 96;  // EV_DRIFT: independent iris/pupil bearings (256 = 2pi)
 uint32_t bloodshotSeed = 0;                    // EV_MICROSLEEP: fixed per-event so veins don't flicker
 
-enum EyeMood { MOOD_CALM, MOOD_CURIOUS, MOOD_SKEPTICAL, MOOD_DROWSY };
-EyeMood eyeMood = MOOD_CALM;
+EyeMood eyeMood = MOOD_CALM;                   // the mood on screen this frame (eye_mood.h)
+EyeMood eyeMoodBase = MOOD_CALM;               // the personality it returns to after a reactive mood
 bool eyeBlinkRequest = false;                  // punctuation blink requested by the motion state machine
 uint32_t pauseStartTime = 0;
 uint32_t nextMicroSaccade = 0, microUntil = 0;
@@ -698,19 +699,7 @@ static uint32_t eyePersonalityHash(uint8_t theme) {
 
 static EyeMood pickEyeMood(uint8_t theme) {
   if (gBatt.state() != BATT_NORMAL) return MOOD_DROWSY;   // low battery: sleepy, whatever the personality says
-  uint32_t h = eyePersonalityHash(theme);
-  switch (theme) {
-    case 1: case 10: case 12: return (h & 1) ? MOOD_CURIOUS : MOOD_SKEPTICAL; // glitchy/noisy eyes feel alert
-    case 3: case 7:           return (h & 3) ? MOOD_CALM : MOOD_DROWSY;       // breathe/void can linger
-    case 8:                   return (h & 1) ? MOOD_SKEPTICAL : MOOD_CALM;    // box eye stays a little mechanical
-    default: {
-      int r = h % 100;
-      if (r < 42) return MOOD_CALM;
-      if (r < 68) return MOOD_CURIOUS;
-      if (r < 86) return MOOD_SKEPTICAL;
-      return MOOD_DROWSY;
-    }
-  }
+  return pickPersonality(eyePersonalityHash(theme), theme);
 }
 
 static void moodPauseRange(uint16_t& lo, uint16_t& hi) {
@@ -886,7 +875,7 @@ static void chooseMoodExpression(int& topTar, int& botTar, LidShape& topShape, L
 
 static void resetEyePersonality(uint8_t theme) {
   uint32_t now = millis();
-  eyeMood = pickEyeMood(theme);
+  eyeMoodBase = pickEyeMood(theme); eyeMood = eyeMoodBase;
   eyeEvent = EV_NONE; sideEye = false; eyeBlinkRequest = false;
   isJittering = false;   // a jitter cut short by leaving the mode must not resume against a stale jitterEndTime
   pauseStartTime = now; stateEndTime = now + 500;
