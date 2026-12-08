@@ -180,6 +180,8 @@ static int      gSlidePhase = 0;    // 0 STEADY, 1 FADE-OUT, 2 FADE-IN
 static int      gSlideStep = 0;
 static const int SLIDE_FADE_STEPS = 8;
 void triggerRareEvent(int which);   // defined after the EyeEvent enum; bench trigger below
+void benchEyeMood(const std::string& line);   // {"cmd":"eyemood"} / {"cmd":"jostle"}: defined after gTemper
+void benchJostle(const std::string& line);
 
 // --- Animation carousel (spec 2026-08-01) -------------------------------------------------
 // Waveshare-only: it is the only board with a touch panel. The S3-Zero's encoder already does
@@ -213,6 +215,8 @@ void pollConfigSerial() {
         Serial.printf("{\"type\":\"eyeevent\",\"ev\":%d}\n", which);
         g_rxbuf.clear(); continue;
       }
+      if (g_rxbuf.find("\"cmd\":\"eyemood\"") != std::string::npos) { benchEyeMood(g_rxbuf); g_rxbuf.clear(); continue; }   // {"cmd":"eyemood","m":"shy"}
+      if (g_rxbuf.find("\"cmd\":\"jostle\"") != std::string::npos) { benchJostle(g_rxbuf); g_rxbuf.clear(); continue; }    // {"cmd":"jostle","kind":"shake|poke"}
       if (g_rxbuf.find("\"cmd\":\"bat\"") != std::string::npos) {   // {"cmd":"bat"} -> battery millivolts; closing quote keeps it from matching inside "cmd":"batsim"/"batlog"
         Serial.printf("{\"type\":\"bat\",\"mv\":%d,\"ema\":%d,\"prev\":%d,\"usb\":%s,\"chg\":%s}\n",
                       readBatteryMv(), gBatt.emaMv(), gBatt.prevSampleMv(),
@@ -896,6 +900,26 @@ void triggerRareEvent(int which) {
   startRareEvent(which == 1 ? EV_DRIFT : which == 2 ? EV_MICROSLEEP : EV_WANDER_OFF, millis());
 }
 
+// {"cmd":"eyemood","m":"<name>"}: show a mood until the next eye-mode entry, without hunting for a unit
+// name that hashes to it. RAM only. Any of the ten, scared/annoyed included (they then hold).
+void benchEyeMood(const std::string& line) {
+  size_t at = line.find("\"m\":");
+  int m = at == std::string::npos ? -1 : moodFromName(line.c_str() + at);
+  if (currentAnimId >= EYE_COUNT) { Serial.println("{\"type\":\"eyemood\",\"err\":\"not an eye mode\"}"); return; }
+  if (m < 0)                      { Serial.println("{\"type\":\"eyemood\",\"err\":\"unknown mood\"}"); return; }
+  eyeMoodBase = (EyeMood)m; gTemper.reset(temperamentOf(eyeMoodBase));
+  Serial.printf("{\"type\":\"eyemood\",\"m\":\"%s\"}\n", moodName(eyeMoodBase));
+}
+
+// {"cmd":"jostle","kind":"shake|poke"}: one jostle into the eye's memory, so the reactive path can be
+// driven on a bench without striking a board. Replies with the state it leaves (0 none, 1 scared, 2 annoyed).
+void benchJostle(const std::string& line) {
+  if (currentAnimId >= EYE_COUNT) { Serial.println("{\"type\":\"jostle\",\"err\":\"not an eye mode\"}"); return; }
+  uint32_t now = millis();
+  gTemper.hit(line.find("shake") != std::string::npos ? HIT_SHAKE : HIT_TAP, now);
+  Serial.printf("{\"type\":\"jostle\",\"state\":%d}\n", (int)gTemper.state(now));
+}
+
 // Super-rare gate: independent of the normal fidget pacing. Fires one of the three big events
 // ~4-10 min apart, any mood. Called before maybeStartEyeEvent in the idle branch.
 static bool maybeStartRareEvent(uint32_t now) {
@@ -933,16 +957,16 @@ static void chooseMoodExpression(int& topTar, int& botTar, LidShape& topShape, L
       break;
     case MOOD_SUSPICIOUS:                                   // level and narrowed: the flat half-lid
       topShape = LID_FLAT;
-      if (r < 70) { topTar = 44; botTar = 20; } else { topTar = 52; botTar = 24; }
+      if (r < 70) { topTar = 60; botTar = 32; } else { topTar = 66; botTar = 38; }   // host stills: lower reads narrowed, higher reads flat-topped
       break;
     case MOOD_CHEERFUL:
-      if (r < 25) { topTar = 28; botTar = random(115, 126); botShape = LID_SMILE; }   // the "^" smile
+      if (r < 25) { topTar = 28; botTar = random(112, 119); botShape = LID_SMILE; }   // the smile: lower lid domes just past centre
       else        { topTar = random(26, 35); botTar = random(8, 13); }
       break;
     case MOOD_SHY:    topTar = 46; botTar = 14; break;
     case MOOD_DREAMY: topTar = 44; botTar = 16; break;
     case MOOD_SCARED: topTar = 12; botTar = 4; break;   // white all round
-    case MOOD_ANNOYED: topShape = LID_FLAT; topTar = random(46, 53); botTar = random(18, 23); break;   // "-_-"
+    case MOOD_ANNOYED: topShape = LID_FLAT; topTar = random(70, 79); botTar = random(20, 25); break;   // "-_-": the flat lid cuts the iris
     default:
       if      (r < 55) { topTar = 40; botTar = 12; }
       else if (r < 70) { topTar = 26; botTar = 12; }
