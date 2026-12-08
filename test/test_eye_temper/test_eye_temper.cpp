@@ -144,6 +144,16 @@ void test_annoyed_ends_with_one_exit_roll() {
 void test_window_expiry() {   // a jostle counts for 20 s from its burst's start
   static const Hit h[] = {{0, HIT_TAP}, {10000, HIT_TAP}, {21000, HIT_TAP}};
   TEST_ASSERT_EQUAL_INT(-1, play(0, h, 3, 30000).firstAnnoyed);
+  // Stamped at its close (2000), the first poke would still count at 21500, when the third closes.
+  static const Hit s[] = {{0, HIT_TAP}, {10000, HIT_TAP}, {19500, HIT_TAP}};
+  TEST_ASSERT_EQUAL_INT(-1, play(0, s, 3, 30000).firstAnnoyed);
+}
+
+void test_poke_keeps_it_annoyed() {   // annoyed at 7000; a poke at 15000 closes at 17000 and holds it 15 s more
+  static const Hit h[] = {{0, HIT_TAP}, {2500, HIT_TAP}, {5000, HIT_TAP}, {15000, HIT_TAP}};
+  Trace tr = play(0, h, 4, 35000);
+  AT(7000, tr.firstAnnoyed);
+  AT(17000 + 15000, tr.firstNoneAfter);
 }
 
 void test_reset_clears_everything() {
@@ -189,6 +199,7 @@ int main() {
   RUN_TEST(test_scared_beats_annoyed);
   RUN_TEST(test_annoyed_ends_with_one_exit_roll);
   RUN_TEST(test_window_expiry);
+  RUN_TEST(test_poke_keeps_it_annoyed);
   RUN_TEST(test_reset_clears_everything);
   RUN_TEST(test_millis_wrap);
   return UNITY_END();
