@@ -17,6 +17,11 @@ mode 30. So a pass is a SCREEN for uptime steps, not a clean cold sample -- conf
 rebooting and measuring that one mode alone. `secs` in the output is uptime at sample time for a
 pass started at boot; read every delta against it.
 
+THE NAP IS OFF at the default settle: each `anim` opens the firmware's 60 s host window, which stands the
+frame-gap nap down, so every sample is the no-nap regime that no unit in the field runs in. A pacing loss
+that only shows with the nap on read clean here at --settle 2 (2026-12-07). For fps as units run it, pass
+--settle 62 (and --dwell 30: ~80 min for all modes).
+
 Read-only apart from `anim` (not persisted to NVS by this path... but a deliberate pick IS mirrored
 to lastid after a 10s debounce, so the board will come up in the last mode swept).
 """
