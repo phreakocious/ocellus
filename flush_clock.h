@@ -22,3 +22,14 @@ inline uint16_t flushClockPick(int32_t leftUs, const uint32_t estUs[3]) {
 }
 
 inline int flushClockIndex(uint16_t mhz) { return mhz == 80 ? 0 : mhz == 160 ? 1 : 2; }
+
+// Record a flush that ran at mhz and took us. Keep the SHORTEST: a flush always pushes the same 240x240
+// window, so only preemption makes one longer, and a clock's slot is re-measured only when that clock is
+// picked. Keeping the last sample let one late flush (a stall's ~7 ms log write, 8701 2026-12-08) price
+// 80 MHz out of eye 0 for good: the board flushed at 160 until reboot.
+// shortcut: a FIRST sample that is late still pins its clock (no shorter one ever comes); seed the slot
+// from the scaled 240 guess if that is ever seen.
+inline void flushClockNote(uint32_t estUs[3], uint16_t mhz, uint32_t us) {
+  uint32_t& e = estUs[flushClockIndex(mhz)];
+  if (!e || us < e) e = us;
+}

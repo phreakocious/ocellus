@@ -5825,7 +5825,7 @@ void loop() {
     if (clk != base) setCpuFrequencyMhz(clk);
     uint32_t t0 = micros();
     canvas->flush();
-    gFlushUsAt[flushClockIndex(clk)] = micros() - t0;
+    flushClockNote(gFlushUsAt, clk, micros() - t0);
     if (clk != base) setCpuFrequencyMhz(base);
     gFlushClk = clk;
   }

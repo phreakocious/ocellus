@@ -43,6 +43,32 @@ void test_a_measured_time_beats_the_scaled_guess() {   // 19.5 ms measured fits 
   TEST_ASSERT_EQUAL_UINT16(80, flushClockPick(19500 + FLUSH_CLOCK_MARGIN_US, measured80));
 }
 
+// Closed loop, as loop() runs it: pick, flush at the picked clock (kMeasured, plus `late` once), note.
+static uint16_t frames(uint32_t est[3], int32_t leftUs, int n, uint32_t late = 0) {
+  uint16_t clk = 0;
+  for (int i = 0; i < n; i++) {
+    clk = flushClockPick(leftUs, est);
+    flushClockNote(est, clk, kMeasured[flushClockIndex(clk)] + (i == 0 ? late : 0));
+  }
+  return clk;
+}
+
+// 8701, 2026-12-08 04:23:28Z: a stall's ~7 ms log write landed in an 80 MHz flush (26.7 ms), and
+// the board then flushed at 160 for good. One late flush must not move the pick for longer than itself.
+void test_one_late_flush_does_not_pin_80() {
+  uint32_t est[3] = {0, 0, 0};
+  TEST_ASSERT_EQUAL_UINT16(80, frames(est, 27400, 30));          // eye 0 settles at 80
+  frames(est, 27400, 1, 7200);                                    // the late one, at 80
+  TEST_ASSERT_EQUAL_UINT16(80, frames(est, 27400, 1));
+}
+
+void test_one_late_flush_does_not_pin_160() {   // where 80 does not fit, a late 160 flush must not leave 240
+  uint32_t est[3] = {0, 0, 0};
+  TEST_ASSERT_EQUAL_UINT16(160, frames(est, 21500, 30));
+  frames(est, 21500, 1, 7200);
+  TEST_ASSERT_EQUAL_UINT16(160, frames(est, 21500, 1));
+}
+
 void test_index_maps_each_clock() {
   TEST_ASSERT_EQUAL_INT(0, flushClockIndex(80));
   TEST_ASSERT_EQUAL_INT(1, flushClockIndex(160));
@@ -62,6 +88,8 @@ int main() {
   RUN_TEST(test_margin_is_inclusive_at_the_edge);
   RUN_TEST(test_unmeasured_clocks_scale_from_240);
   RUN_TEST(test_a_measured_time_beats_the_scaled_guess);
+  RUN_TEST(test_one_late_flush_does_not_pin_80);
+  RUN_TEST(test_one_late_flush_does_not_pin_160);
   RUN_TEST(test_index_maps_each_clock);
   return UNITY_END();
 }
