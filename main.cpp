@@ -853,7 +853,8 @@ static bool maybeStartRareEvent(uint32_t now) {
   return true;
 }
 
-static void chooseMoodExpression(int& topTar, int& botTar) {
+static void chooseMoodExpression(int& topTar, int& botTar, LidShape& topShape, LidShape& botShape) {
+  topShape = botShape = LID_ARCH;
   int r = random(100);
   switch (eyeMood) {
     case MOOD_CURIOUS:
@@ -3971,21 +3972,23 @@ void renderEffect(int effect, uint32_t now) {
 void drawEyelids(uint32_t now, int cx, int cy, int LR, bool square = false) {  // LR = lid radius; square = box eye
   static uint32_t nextBlink = 0, blinkStart = 0, nextExpr = 0;   // shortcut: absolute compares, see updateNameGlitch
   static int topRest = 40, botRest = 12, topTar = 40, botTar = 12;  // lid intrusion, % of LR (100 = to equator)
+  static LidShape topShape = LID_ARCH, botShape = LID_ARCH;          // set with the targets (eye_lid.h)
   const int CLOSE_MS = 80, OPEN_MS = 120;
 
   // Pick a new expression aperture every few seconds; special states only bias the same lids.
   if (nextExpr == 0) nextExpr = now + random(2000, 5000);       // hold normal briefly after boot
-  if (isJittering) { topTar = 26; botTar = 12; nextExpr = now + random(1200, 2500); }
-  else if (eyeEvent == EV_DROWSY) { topTar = 72; botTar = 34; nextExpr = now + random(1800, 3200); }
-  else if (eyeEvent == EV_SCAN) { topTar = 30; botTar = 10; nextExpr = now + random(1000, 2400); }
-  else if (eyeEvent == EV_SQUINT) { topTar = 52; botTar = 36; nextExpr = now + random(1200, 2400); }  // ~12% aperture slit
+  if (isJittering) { topTar = 26; botTar = 12; topShape = botShape = LID_ARCH; nextExpr = now + random(1200, 2500); }
+  else if (eyeEvent == EV_DROWSY) { topTar = 72; botTar = 34; topShape = botShape = LID_ARCH; nextExpr = now + random(1800, 3200); }
+  else if (eyeEvent == EV_SCAN) { topTar = 30; botTar = 10; topShape = botShape = LID_ARCH; nextExpr = now + random(1000, 2400); }
+  else if (eyeEvent == EV_SQUINT) { topTar = 52; botTar = 36; topShape = botShape = LID_ARCH; nextExpr = now + random(1200, 2400); }  // ~12% aperture slit
   else if (eyeEvent == EV_DOUBLE_TAKE) {                                                  // lids fly wide only on the snap-back
     if (now - eventStart >= 330) { topTar = 20; botTar = 8; }
+    topShape = botShape = LID_ARCH;
     nextExpr = now + random(700, 1400);                                                   // hold the wide-eyed look ~1s after
   }
   else if (sideEye) { topTar = 50; botTar = 28; nextExpr = now + random(2000, 3500); }  // narrowed, skeptical stare
   else if (now >= nextExpr) {
-    chooseMoodExpression(topTar, botTar);
+    chooseMoodExpression(topTar, botTar, topShape, botShape);
     nextExpr = now + (eyeMood == MOOD_CURIOUS ? random(2200, 6200)
                     : eyeMood == MOOD_DROWSY  ? random(4500, 11000)
                     : random(3000, 9000));
@@ -4002,8 +4005,8 @@ void drawEyelids(uint32_t now, int cx, int cy, int LR, bool square = false) {  /
   // that a direction-blind squint let happen when a sleepy expression met an extreme up-gaze.
   int t = topRest + hnarrow + off * 5 / 10;                     // up (off<0) opens top; down covers it   // ponytail: 5/10 tuned by eye, nudge if stare-up persists
   int b = botRest + hnarrow - off * 5 / 10;                     // up covers bottom; down opens it
-  if (t < 0) t = 0; if (b < 0) b = 0;
-  if (t > 100) t = 100; if (b > 100) b = 100;
+  if (t < 0) t = 0; if (t > 100) t = 100;
+  b = lidBottomPctClamp(b, botShape, square);                  // a round eye's smile may pass 100
   bool blinkAllowed = eyeEvent != EV_DROWSY && eyeEvent != EV_MICROSLEEP;  // both drive their own closure below
   if (nextBlink == 0) nextBlink = now + random(1500, 4000);     // first blink shortly after boot
   if (blinkStart == 0 && blinkAllowed && (eyeBlinkRequest || now >= nextBlink)) {
@@ -4074,7 +4077,7 @@ void drawEyelids(uint32_t now, int cx, int cy, int LR, bool square = false) {  /
   // pin the lid corners a few px inside the ball rim (CR) but still skin out to the rim (LR):
   // the outermost ring closes to a solid skin cap, so the almond's corners never bleed bare white.
   const int CR = LR - 4;
-  LidEdge eT = lidTop(cy, CR, ayT, LID_ARCH), eB = lidBottom(cy, CR, ayB, LID_ARCH);   // apex at the equator -> flat shut
+  LidEdge eT = lidTop(cy, CR, ayT, topShape), eB = lidBottom(cy, CR, ayB, botShape);   // apex at the equator -> flat shut
   for (int x = cx - LR; x <= cx + LR; x++) {
     int dx = x - cx;
     int h = (int)isqrt32((uint32_t)(LR * LR - dx * dx));        // lid-disc half-height this column (to the ball rim)
