@@ -24,6 +24,7 @@
 #include "audio.h"
 #include "imu.h"
 #include "touch.h"
+#include "eye_lid.h"
 #include "battery.h"
 #include "fluid.h"
 #include "slide_proto.h"
@@ -3965,13 +3966,7 @@ void renderEffect(int effect, uint32_t now) {
 // is cut by two arcs pinned at the eye corners (cx+-LR, cy); each lid fills from the
 // disc edge to its arc. Apexes ease between random "expression" apertures; blinks
 // sweep both to the equator, skinning the whole ball shut. Per-column vlines with a
-// bit-by-bit integer sqrt — no float in the hot path (C3-safe).
-static uint32_t isqrt32(uint32_t v) {
-  uint32_t r = 0, b = 1u << 30;
-  while (b > v) b >>= 2;
-  while (b) { if (v >= r + b) { v -= r + b; r = (r >> 1) + b; } else r >>= 1; b >>= 2; }
-  return r;
-}
+// bit-by-bit integer sqrt — no float in the hot path (C3-safe). The edge math is eye_lid.h.
 
 void drawEyelids(uint32_t now, int cx, int cy, int LR, bool square = false) {  // LR = lid radius; square = box eye
   static uint32_t nextBlink = 0, blinkStart = 0, nextExpr = 0;   // shortcut: absolute compares, see updateNameGlitch
@@ -4076,19 +4071,16 @@ void drawEyelids(uint32_t now, int cx, int cy, int LR, bool square = false) {  /
     if (ayB < bot) canvas->fillRect(x0, ayB, w, bot - ayB, skin);   // bottom lid slab up to its edge
     return;
   }
-  bool flatT = ayT >= cy - 1, flatB = ayB <= cy + 1;            // apex at the equator -> lid drawn flat shut
   // pin the lid corners a few px inside the ball rim (CR) but still skin out to the rim (LR):
   // the outermost ring closes to a solid skin cap, so the almond's corners never bleed bare white.
   const int CR = LR - 4;
-  int kT = 0, rT = 0, kB = 0, rB = 0;
-  if (!flatT) { kT = (CR * CR + cy * cy - ayT * ayT) / (2 * (cy - ayT)); rT = kT - ayT; }
-  if (!flatB) { kB = (CR * CR + cy * cy - ayB * ayB) / (2 * (cy - ayB)); rB = ayB - kB; }
+  LidEdge eT = lidTop(cy, CR, ayT, LID_ARCH), eB = lidBottom(cy, CR, ayB, LID_ARCH);   // apex at the equator -> flat shut
   for (int x = cx - LR; x <= cx + LR; x++) {
     int dx = x - cx;
     int h = (int)isqrt32((uint32_t)(LR * LR - dx * dx));        // lid-disc half-height this column (to the ball rim)
     if (dx <= -CR || dx >= CR) { canvas->drawFastVLine(x, cy - h, 2 * h + 1, skin); continue; }  // corner: closed skin cap
-    int yT = flatT ? cy : kT - (int)isqrt32((uint32_t)(rT * rT - dx * dx));
-    int yB = flatB ? cy : kB + (int)isqrt32((uint32_t)(rB * rB - dx * dx));
+    int yT = lidY(eT, dx, cy, true);
+    int yB = lidY(eB, dx, cy, false);
     if (yT > cy - h) canvas->drawFastVLine(x, cy - h, yT - (cy - h), skin);  // top lid: disc edge down to arc
     if (yB < cy + h) canvas->drawFastVLine(x, yB, cy + h - yB, skin);        // bottom lid: arc down to disc edge
   }
