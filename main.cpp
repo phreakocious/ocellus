@@ -124,6 +124,8 @@ static uint32_t gHostRxMs = 0;   // last serial RX byte (or UART light-sleep wak
                                  // while a host talks is how a static mode went 12-sends-0-replies deaf
 static constexpr uint32_t HOST_WINDOW_MS = 60000;
 static inline bool hostActive() { return gHostRxMs && millis() - gHostRxMs < HOST_WINDOW_MS; }
+static constexpr int32_t NAP_WAKE_US = 200;   // loop()'s frame-gap nap wakes this long before the deadline
+static bool napped = false;                   // a nap ran for the current frame deadline (loop() only)
 static volatile int g_pendingAnim = -1;   // pending mode jump (serial "anim" cmd or button task); applied in loop() so onAnimEnter/ensureRadio stay single-threaded
 static LittleFsSlideStore gSlideStore;
 static SlideUpload gSlideUp;
@@ -5813,8 +5815,12 @@ void loop() {
     uint32_t gap = nextFrameTime - now;
     if (kLightSleepOk && !radioOn && gap > 3 && !hostActive()) {   // <=3ms isn't worth the wake latency;
                                                   // a talking host makes naps eat RX bytes -- spin instead
-      esp_sleep_enable_timer_wakeup((uint64_t)(gap - 1) * 1000ULL);   // -1ms: wake early, never late
+      // To the deadline in us, less NAP_WAKE_US: a nap overshoots its timer by 137 us median, 370 max
+      // (measured 2026-12-09). The old (gap - 1) ms off a truncated millis() woke 0.1-1.1 ms early.
+      int32_t leftUs = (int32_t)(nextFrameTime * 1000u - (uint32_t)micros());   // both are esp_timer
+      esp_sleep_enable_timer_wakeup((uint64_t)(leftUs - NAP_WAKE_US));         // gap > 3: leftUs > 2000
       esp_light_sleep_start();                      // millis()/esp_timer stay correct across this
+      napped = true;
 #if defined(BOARD_WAVESHARE_128)
       // GPIO wake == the touch INT pulsed mid-nap (it's the only GPIO light-sleep source armed).
       // The falling-edge ISR can't fire during sleep, so hand the latch the pulse it missed.
@@ -5824,11 +5830,16 @@ void loop() {
       // unclocked while asleep). Open the host window so the retry finds the loop awake.
       if (wc == ESP_SLEEP_WAKEUP_UART) gHostRxMs = millis();
 #endif
+    } else if (napped) {
+      // A nap's residual: spin it. delay(1) returns at the next FreeRTOS tick, whose phase light sleep
+      // scrambles, so frames started 585 us late on average and 16% over 1 ms (measured 2026-12-09).
+      while ((int32_t)(millis() - nextFrameTime) < 0) {}
     } else {
       delay(1);
     }
     return;
   }
+  napped = false;
   nextFrameTime = nextFrameDeadline(now, nextFrameTime, frameDelay);   // frame_pace.h; 0 => uncapped for audio modes
   uint32_t sleepMs = (uint32_t)gConfig.sleepMin * 60000UL;
   // millis() (fresh, monotonic >= lastInteractionTime), NOT the loop-top `now` snapshot: a switch applied
