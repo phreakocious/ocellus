@@ -5817,8 +5817,9 @@ void loop() {
     int32_t leftUs = (int32_t)(nextFrameTime * 1000u - (uint32_t)micros());   // both are esp_timer
     if (kLightSleepOk && !radioOn && leftUs > 3000 && !hostActive()) {   // <=3ms isn't worth the wake latency;
                                                   // a talking host makes naps eat RX bytes -- spin instead
-      // To the deadline less NAP_WAKE_US: a nap overshoots its timer by 137 us median, 370 max (measured
-      // 2026-12-09). The old (gap - 1) ms off a truncated millis() woke 0.1-1.1 ms early.
+      // To the deadline less NAP_WAKE_US. A nap overshoots its timer by ~135 us, or ~223 us once the radio
+      // has run this boot (measured 2026-12-09, eye 0), so frames then start ~0.1 ms late. The old
+      // (gap - 1) ms off a truncated millis() woke 0.1-1.1 ms early.
       esp_sleep_enable_timer_wakeup((uint64_t)(leftUs - NAP_WAKE_US));
       esp_light_sleep_start();                      // millis()/esp_timer stay correct across this
       napped = true;
