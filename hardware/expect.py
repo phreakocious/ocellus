@@ -12,19 +12,19 @@ import check
 BACK_H = 2.0
 BAY_H = 7.5                     # cell[2] + 0.5  (702030: 7mm thick)
 PLATE_H = 1.2
-POCKET_Z = BACK_H + BAY_H - PLATE_H     # 7.3  -- the original's z=0
+POCKET_Z = BACK_H + BAY_H - PLATE_H     # 8.3  -- the original's z=0
 POCKET_H = 11.1
-TOTAL_H = POCKET_Z + POCKET_H           # 18.4
-FLOOR = POCKET_Z + PLATE_H              # 8.5  -- the board cavity's floor
+TOTAL_H = POCKET_Z + POCKET_H           # 19.4
+FLOOR = POCKET_Z + PLATE_H              # 9.5  -- the board cavity's floor
 OUTER_R = 22.86                         # bay-corner-driven now (packaged cell longer in X):
                                         # bay_r 19.39 + fillet_back 1.5 + min_wall 0.8 -> outer_a
                                         # 21.69, *b/a ratio -> outer_b/outer_r 22.86
 REVEAL_DY = 0.93                        # round reveal centre offset +Y (measured, rms 1um)
-OUTER_RR = OUTER_R + REVEAL_DY          # 23.33 -- round skin radius, about the reveal centre
+OUTER_RR = OUTER_R + REVEAL_DY          # 23.79 -- round skin radius, about the reveal centre
 OA = OUTER_RR                           # +-X extent of the skin
-OB = OUTER_R                            # 22.40 -- the -Y skin edge (kept where the oval had it)
-LUG_REACH = REVEAL_DY + OUTER_RR + 3.0  # 27.26
-LUG_TIP = LUG_REACH + 4.5               # 31.76
+OB = OUTER_R                            # 22.86 -- the -Y skin edge (kept where the oval had it)
+LUG_REACH = REVEAL_DY + OUTER_RR + 3.0  # 27.72
+LUG_TIP = LUG_REACH + 4.5               # 32.22
 PRY_Y = 16.5
 CAP_X, CAP_Y = 8.2, 13.8                # slider press-boss centre (switches at +-11.5, +11.1)
 SW_X, SW_Y = 11.5, 11.1                  # switch centres

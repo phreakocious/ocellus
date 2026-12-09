@@ -1,11 +1,11 @@
 # ocellus fob enclosure
 
 Parametric OpenSCAD case for the Waveshare ESP32-S3-Touch-LCD-1.28.
-**One piece, round Ø46.7 × 18.4 mm.** The skin is a circle centred on the round
+**One piece, round Ø47.6 × 19.4 mm.** The skin is a circle centred on the round
 screen reveal (which sits 0.93 mm toward the lug), so the front bezel is a **uniform
-~4.1 mm ring**. The pocket underneath is oval, so the wall varies (~1.8 mm at the
-−Y/USB end up to ~4 mm at the lug) — that's the deliberate cost of the even bezel.
-~6 mm LiPo bay, rounded edges, keychain lug.
+~4.5 mm ring**. The pocket underneath is oval, so the wall varies (~2.3 mm at the
+−Y/USB end, ~4.1 mm at the lug, ~4.3 mm at the sides) — that's the deliberate cost of the even bezel.
+~7 mm LiPo bay, rounded edges, keychain lug.
 
 For reference: the original case is 41.1 × 43.0 × 11.1 with a ~1.1 mm wall.
 
@@ -21,7 +21,7 @@ Each exports to `out/`, renders two PNGs, and runs the geometry checks in
 
 ## Print the coupon first
 
-The coupon is the **full pocket** (z 7.3–18.4): floor, the USB backstop, *and the
+The coupon is the **full pocket** (z 8.3–19.4): floor, the USB backstop, *and the
 bezel rim*. The rim is the point — without it there is nothing to judge "flush"
 against. Tilt the board in, look at the bezel, adjust, rebuild, reprint. It drops
 the bay and the solid back, so it is a fraction of the print.
