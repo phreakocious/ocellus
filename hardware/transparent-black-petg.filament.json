@@ -1,0 +1,15 @@
+{
+    "filament_settings_id": [
+        "PlastKryo PETG Transparent Black ocellus @Bambu Lab H2D 0.4 nozzle"
+    ],
+    "filament_vendor": [
+        "PlastKryo"
+    ],
+    "from": "User",
+    "inherits": "Bambu PETG Translucent @BBL H2D 0.4 nozzle",
+    "name": "PlastKryo PETG Transparent Black ocellus @Bambu Lab H2D 0.4 nozzle",
+    "nozzle_temperature_range_high": [
+        "260"
+    ],
+    "version": "2.9.0.89"
+}
