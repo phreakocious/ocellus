@@ -24,6 +24,9 @@
 #include "audio.h"
 #include "imu.h"
 #include "touch.h"
+#include "eye_lid.h"
+#include "eye_mood.h"
+#include "eye_temper.h"
 #include "battery.h"
 #include "fluid.h"
 #include "slide_proto.h"
@@ -177,6 +180,8 @@ static int      gSlidePhase = 0;    // 0 STEADY, 1 FADE-OUT, 2 FADE-IN
 static int      gSlideStep = 0;
 static const int SLIDE_FADE_STEPS = 8;
 void triggerRareEvent(int which);   // defined after the EyeEvent enum; bench trigger below
+void benchEyeMood(const std::string& line);   // {"cmd":"eyemood"} / {"cmd":"jostle"}: defined after gTemper
+void benchJostle(const std::string& line);
 
 // --- Animation carousel (spec 2026-08-01) -------------------------------------------------
 // Waveshare-only: it is the only board with a touch panel. The S3-Zero's encoder already does
@@ -210,6 +215,8 @@ void pollConfigSerial() {
         Serial.printf("{\"type\":\"eyeevent\",\"ev\":%d}\n", which);
         g_rxbuf.clear(); continue;
       }
+      if (g_rxbuf.find("\"cmd\":\"eyemood\"") != std::string::npos) { benchEyeMood(g_rxbuf); g_rxbuf.clear(); continue; }   // {"cmd":"eyemood","m":"shy"}
+      if (g_rxbuf.find("\"cmd\":\"jostle\"") != std::string::npos) { benchJostle(g_rxbuf); g_rxbuf.clear(); continue; }    // {"cmd":"jostle","kind":"shake|poke"}
       if (g_rxbuf.find("\"cmd\":\"bat\"") != std::string::npos) {   // {"cmd":"bat"} -> battery millivolts; closing quote keeps it from matching inside "cmd":"batsim"/"batlog"
         Serial.printf("{\"type\":\"bat\",\"mv\":%d,\"ema\":%d,\"prev\":%d,\"usb\":%s,\"chg\":%s}\n",
                       readBatteryMv(), gBatt.emaMv(), gBatt.prevSampleMv(),
@@ -465,8 +472,8 @@ int rareDirX = 1, rareDirY = 0;                // EV_WANDER_OFF scroll direction
 uint8_t driftIrisAng = 0, driftPupilAng = 96;  // EV_DRIFT: independent iris/pupil bearings (256 = 2pi)
 uint32_t bloodshotSeed = 0;                    // EV_MICROSLEEP: fixed per-event so veins don't flicker
 
-enum EyeMood { MOOD_CALM, MOOD_CURIOUS, MOOD_SKEPTICAL, MOOD_DROWSY };
-EyeMood eyeMood = MOOD_CALM;
+EyeMood eyeMood = MOOD_CALM;                   // the mood on screen this frame (eye_mood.h)
+EyeMood eyeMoodBase = MOOD_CALM;               // the personality it returns to after a reactive mood
 bool eyeBlinkRequest = false;                  // punctuation blink requested by the motion state machine
 uint32_t pauseStartTime = 0;
 uint32_t nextMicroSaccade = 0, microUntil = 0;
@@ -483,6 +490,8 @@ volatile uint32_t jitterEndTime = 0;
 // Motion gestures. Flag-only from sensorReadTask (it outranks loop(); touching gfx/SPI there
 // corrupts the driver heap), consumed in loop(). Packed like gTreatTap so one word carries it all.
 volatile uint32_t g_tapEvent = 0;    // (1<<31) | axis<<4 | negative<<3 | num ; 0 = none pending
+volatile uint32_t g_touchTapCount = 0;   // touch taps in eye modes; loop() feeds each to gTemper
+EyeTemper gTemper;                   // the eye's memory of being jostled (eye_temper.h); loop() only
 volatile bool     g_shakeReq = false;
 volatile uint32_t g_disturbGen = 0;
 // TEMP INSTRUMENTATION -- REVERT ME: why do side taps appear to do nothing?
@@ -697,19 +706,7 @@ static uint32_t eyePersonalityHash(uint8_t theme) {
 
 static EyeMood pickEyeMood(uint8_t theme) {
   if (gBatt.state() != BATT_NORMAL) return MOOD_DROWSY;   // low battery: sleepy, whatever the personality says
-  uint32_t h = eyePersonalityHash(theme);
-  switch (theme) {
-    case 1: case 10: case 12: return (h & 1) ? MOOD_CURIOUS : MOOD_SKEPTICAL; // glitchy/noisy eyes feel alert
-    case 3: case 7:           return (h & 3) ? MOOD_CALM : MOOD_DROWSY;       // breathe/void can linger
-    case 8:                   return (h & 1) ? MOOD_SKEPTICAL : MOOD_CALM;    // box eye stays a little mechanical
-    default: {
-      int r = h % 100;
-      if (r < 42) return MOOD_CALM;
-      if (r < 68) return MOOD_CURIOUS;
-      if (r < 86) return MOOD_SKEPTICAL;
-      return MOOD_DROWSY;
-    }
-  }
+  return pickPersonality(eyePersonalityHash(theme), theme);
 }
 
 static void moodPauseRange(uint16_t& lo, uint16_t& hi) {
@@ -717,6 +714,12 @@ static void moodPauseRange(uint16_t& lo, uint16_t& hi) {
     case MOOD_CURIOUS:   lo = 320;  hi = 1050; break;
     case MOOD_SKEPTICAL: lo = 900;  hi = 2300; break;
     case MOOD_DROWSY:    lo = 1300; hi = 3300; break;
+    case MOOD_SUSPICIOUS: lo = 1200; hi = 2800; break;   // long holds at centre: watching you
+    case MOOD_CHEERFUL:  lo = 400;  hi = 1200; break;
+    case MOOD_SHY:       lo = 900;  hi = 2000; break;
+    case MOOD_DREAMY:    lo = 1800; hi = 4000; break;
+    case MOOD_SCARED:    lo = 150;  hi = 450;  break;   // darting
+    case MOOD_ANNOYED:   lo = 2500; hi = 5000; break;   // a long glare
     default:             lo = 550;  hi = 1700; break;
   }
 }
@@ -730,6 +733,7 @@ static uint32_t moodSideEyePauseMs() {
   switch (eyeMood) {
     case MOOD_SKEPTICAL: return (uint32_t)random(2600, 4500);
     case MOOD_DROWSY:    return (uint32_t)random(2400, 3800);
+    case MOOD_SUSPICIOUS: return (uint32_t)random(1200, 2200);   // shifty: a quick look, then back
     default:             return (uint32_t)random(1900, 3300);
   }
 }
@@ -739,6 +743,11 @@ static int moodSideEyeChance() {
     case MOOD_SKEPTICAL: return 18;
     case MOOD_CURIOUS:   return 9;
     case MOOD_DROWSY:    return 4;
+    case MOOD_SUSPICIOUS: return 22;
+    case MOOD_CHEERFUL:  return 6;
+    case MOOD_SHY:       return 12;
+    case MOOD_DREAMY:    return 4;
+    case MOOD_SCARED: case MOOD_ANNOYED: return 0;
     default:             return 7;
   }
 }
@@ -748,6 +757,12 @@ static int moodWideMoveChance() {
     case MOOD_CURIOUS:   return 72;
     case MOOD_SKEPTICAL: return 48;
     case MOOD_DROWSY:    return 36;
+    case MOOD_SUSPICIOUS: return 40;
+    case MOOD_CHEERFUL:  return 70;
+    case MOOD_SHY:       return 45;
+    case MOOD_DREAMY:    return 30;
+    case MOOD_SCARED:    return 80;
+    case MOOD_ANNOYED:   return 10;
     default:             return 58;
   }
 }
@@ -757,6 +772,12 @@ static int moodSpeedPct() {
     case MOOD_CURIOUS:   return 112;
     case MOOD_SKEPTICAL: return 122;
     case MOOD_DROWSY:    return 68;
+    case MOOD_SUSPICIOUS: return 100;
+    case MOOD_CHEERFUL:  return 110;
+    case MOOD_SHY:       return 90;
+    case MOOD_DREAMY:    return 55;
+    case MOOD_SCARED:    return 150;
+    case MOOD_ANNOYED:   return 70;
     default:             return 94;
   }
 }
@@ -765,6 +786,12 @@ static int moodLandingBlinkChance() {
   switch (eyeMood) {
     case MOOD_SKEPTICAL: return 18;
     case MOOD_DROWSY:    return 12;
+    case MOOD_SUSPICIOUS: return 4;
+    case MOOD_CHEERFUL:  return 10;
+    case MOOD_SHY:       return 14;
+    case MOOD_DREAMY:    return 12;
+    case MOOD_SCARED:    return 30;
+    case MOOD_ANNOYED:   return 4;
     default:             return 8;
   }
 }
@@ -775,6 +802,33 @@ static uint32_t moodEventCooldownMs() {
     case MOOD_DROWSY:    return (uint32_t)random(30000, 70000);
     default:             return (uint32_t)random(28000, 76000);
   }
+}
+
+static void moodBlinkGap(uint16_t& lo, uint16_t& hi, int& doublePct) {
+  doublePct = 20;
+  switch (eyeMood) {
+    case MOOD_SUSPICIOUS: lo = 4000; hi = 8000; doublePct = 10; break;   // barely blinks: watching you
+    case MOOD_CHEERFUL:  lo = 2500; hi = 6000; doublePct = 40; break;   // fluttery double blinks
+    case MOOD_SHY:       lo = 2000; hi = 4000; break;
+    case MOOD_DREAMY:    lo = 3500; hi = 7000; break;
+    case MOOD_SCARED:    lo = 700;  hi = 1800; break;   // quick, nervous blinks
+    case MOOD_ANNOYED:   lo = 4000; hi = 9000; doublePct = 0; break;   // slow, deliberate ones
+    default:             lo = 2500; hi = 6000; break;
+  }
+}
+
+bool gazePeek = false;   // SHY: the wander target is a brief peek at centre, held 600-1000 ms
+// Where a personality likes to look, applied to each new wander target. Other moods: untouched.
+static void moodGazeBias(float& tx, float& ty) {
+  switch (eyeMood) {
+    case MOOD_SHY:
+      if (random(100) < 30) { tx = 120 + random(-6, 7); ty = 120 + random(-6, 7); gazePeek = true; return; }  // a peek at you...
+      tx += tx < 120 ? -20 : 20; ty += 20; break;                                                            // ...then down and away
+    case MOOD_DREAMY: tx += tx < 120 ? -20 : 20; ty -= 20; break;   // up and off to one side: daydreaming
+    case MOOD_ANNOYED: tx = 120 + (tx - 120) * 20 / 85; ty = 120 + (ty - 120) * 20 / 85; return;   // glaring at you: within +-20 of centre
+    default: return;
+  }
+  tx = constrain(tx, 35, 205); ty = constrain(ty, 35, 205);
 }
 
 static void finishEyeEvent(uint32_t now, uint32_t dwellMs) {
@@ -790,12 +844,17 @@ static void finishEyeEvent(uint32_t now, uint32_t dwellMs) {
 static bool maybeStartEyeEvent(uint32_t now) {
   // Eye deadlines compare by signed difference (millis() wraps at 49.7 days). Safe because
   // resetEyePersonality re-arms every one of them on eye entry, so none is ever 24.8 days stale.
+  if (eyeMood == MOOD_SCARED || eyeMood == MOOD_ANNOYED) return false;   // too busy being scared or cross
   if ((int32_t)(now - nextEventOk) <= 0) return false;
   int roll, scan, drowsy, squint, dtake;         // weights out of 1000; remainder = no event
   switch (eyeMood) {
     case MOOD_CURIOUS:   roll = 16; scan = 70; drowsy = 8;  squint = 40; dtake = 30; break;
     case MOOD_SKEPTICAL: roll = 36; scan = 26; drowsy = 10; squint = 44; dtake = 24; break;
     case MOOD_DROWSY:    roll = 8;  scan = 18; drowsy = 70; squint = 6;  dtake = 4;  break;
+    case MOOD_SUSPICIOUS: roll = 10; scan = 40; drowsy = 4;  squint = 50; dtake = 20; break;
+    case MOOD_CHEERFUL:  roll = 20; scan = 50; drowsy = 6;  squint = 8;  dtake = 20; break;
+    case MOOD_SHY:       roll = 6;  scan = 20; drowsy = 20; squint = 10; dtake = 30; break;   // a double take reads as a nervous peek
+    case MOOD_DREAMY:    roll = 10; scan = 20; drowsy = 40; squint = 6;  dtake = 4;  break;
     default:             roll = 22; scan = 36; drowsy = 22; squint = 20; dtake = 16; break;
   }
   int r = random(1000), acc = roll;
@@ -841,18 +900,41 @@ void triggerRareEvent(int which) {
   startRareEvent(which == 1 ? EV_DRIFT : which == 2 ? EV_MICROSLEEP : EV_WANDER_OFF, millis());
 }
 
+// {"cmd":"eyemood","m":"<name>"}: show a mood until the next eye-mode entry, without hunting for a unit
+// name that hashes to it. RAM only. Any of the ten, scared/annoyed included (they then hold).
+void benchEyeMood(const std::string& line) {
+  size_t at = line.find("\"m\":");
+  int m = at == std::string::npos ? -1 : moodFromName(line.c_str() + at);
+  if (currentAnimId >= EYE_COUNT) { Serial.println("{\"type\":\"eyemood\",\"err\":\"not an eye mode\"}"); return; }
+  if (m < 0)                      { Serial.println("{\"type\":\"eyemood\",\"err\":\"unknown mood\"}"); return; }
+  eyeMoodBase = (EyeMood)m; gTemper.reset(temperamentOf(eyeMoodBase));
+  Serial.printf("{\"type\":\"eyemood\",\"m\":\"%s\"}\n", moodName(eyeMoodBase));
+}
+
+// {"cmd":"jostle","kind":"shake|poke"}: one jostle into the eye's memory, so the reactive path can be
+// driven on a bench without striking a board. Replies with the state it leaves (0 none, 1 scared, 2 annoyed).
+void benchJostle(const std::string& line) {
+  if (currentAnimId >= EYE_COUNT) { Serial.println("{\"type\":\"jostle\",\"err\":\"not an eye mode\"}"); return; }
+  uint32_t now = millis();
+  gTemper.hit(line.find("shake") != std::string::npos ? HIT_SHAKE : HIT_TAP, now);
+  Serial.printf("{\"type\":\"jostle\",\"state\":%d}\n", (int)gTemper.state(now));
+}
+
 // Super-rare gate: independent of the normal fidget pacing. Fires one of the three big events
 // ~4-10 min apart, any mood. Called before maybeStartEyeEvent in the idle branch.
 static bool maybeStartRareEvent(uint32_t now) {
+  if (eyeMood == MOOD_SCARED || eyeMood == MOOD_ANNOYED) return false;
   if ((int32_t)(now - nextRareOk) <= 0) return false;
   int r = random(100);
-  startRareEvent(r < 30 ? EV_WANDER_OFF : r < 65 ? EV_DRIFT : EV_MICROSLEEP, now);
-  nextRareOk  = now + random(240000, 600000);    // next one 4-10 min out
+  if (eyeMood == MOOD_DREAMY) startRareEvent(r < 15 ? EV_WANDER_OFF : r < 75 ? EV_DRIFT : EV_MICROSLEEP, now);   // daydreams drift
+  else                        startRareEvent(r < 30 ? EV_WANDER_OFF : r < 65 ? EV_DRIFT : EV_MICROSLEEP, now);
+  nextRareOk  = now + (eyeMood == MOOD_DREAMY ? random(120000, 300000) : random(240000, 600000));   // next one 4-10 min out (dreamy 2-5)
   nextEventOk = now + moodEventCooldownMs();      // don't let a normal fidget stack right after
   return true;
 }
 
-static void chooseMoodExpression(int& topTar, int& botTar) {
+static void chooseMoodExpression(int& topTar, int& botTar, LidShape& topShape, LidShape& botShape) {
+  topShape = botShape = LID_ARCH;
   int r = random(100);
   switch (eyeMood) {
     case MOOD_CURIOUS:
@@ -873,6 +955,18 @@ static void chooseMoodExpression(int& topTar, int& botTar) {
       else if (r < 85) { topTar = 66; botTar = 30; }
       else             { topTar = 52; botTar = 38; }
       break;
+    case MOOD_SUSPICIOUS:                                   // level and narrowed: the flat half-lid
+      topShape = LID_FLAT;
+      if (r < 70) { topTar = 60; botTar = 32; } else { topTar = 66; botTar = 38; }   // host stills: lower reads narrowed, higher reads flat-topped
+      break;
+    case MOOD_CHEERFUL:
+      if (r < 25) { topTar = 28; botTar = random(112, 119); botShape = LID_SMILE; }   // the smile: lower lid domes just past centre
+      else        { topTar = random(26, 35); botTar = random(8, 13); }
+      break;
+    case MOOD_SHY:    topTar = 46; botTar = 14; break;
+    case MOOD_DREAMY: topTar = 44; botTar = 16; break;
+    case MOOD_SCARED: topTar = 12; botTar = 4; break;   // white all round
+    case MOOD_ANNOYED: topShape = LID_FLAT; topTar = random(70, 79); botTar = random(20, 25); break;   // "-_-": the flat lid cuts the iris
     default:
       if      (r < 55) { topTar = 40; botTar = 12; }
       else if (r < 70) { topTar = 26; botTar = 12; }
@@ -884,12 +978,13 @@ static void chooseMoodExpression(int& topTar, int& botTar) {
 
 static void resetEyePersonality(uint8_t theme) {
   uint32_t now = millis();
-  eyeMood = pickEyeMood(theme);
+  eyeMoodBase = pickEyeMood(theme); eyeMood = eyeMoodBase;
+  gTemper.reset(temperamentOf(eyeMoodBase));   // a fresh eye mode starts calm, whatever happened before
   eyeEvent = EV_NONE; sideEye = false; eyeBlinkRequest = false;
   isJittering = false;   // a jitter cut short by leaving the mode must not resume against a stale jitterEndTime
   pauseStartTime = now; stateEndTime = now + 500;
   nextEventOk = now + random(14000, 30000);
-  nextRareOk = now + random(240000, 600000);   // first super-rare event 4-10 min into an eye mode
+  nextRareOk = now + (eyeMood == MOOD_DREAMY ? random(120000, 300000) : random(240000, 600000));   // first super-rare event 4-10 min in (dreamy 2-5)
   nextMicroSaccade = now + random(1800, 3600);
   microUntil = 0; microDx = microDy = 0;
   microUsedThisPause = false;
@@ -941,6 +1036,7 @@ static void applySquintInspect(uint32_t now, int& puX, int& puY) {   // tiny dar
 }
 
 static int moodPupilAim(int heldTarget) {
+  if (eyeMood == MOOD_SCARED) return random(11, 14);   // pinpoint and quivering, past the jitter's dilation
   int aim = heldTarget;
   bool largeCuriousScan = eyeMood == MOOD_CURIOUS &&
                           (eyeEvent == EV_SCAN || (eyeState == MOVING && isWideMovement && !sideEye));
@@ -953,6 +1049,10 @@ static int moodPupilAim(int heldTarget) {
   else if (eyeMood == MOOD_SKEPTICAL) aim -= 3;
 
   if (eyeMood == MOOD_DROWSY) aim -= 3;
+  if (eyeMood == MOOD_SUSPICIOUS) aim -= 3;
+  else if (eyeMood == MOOD_CHEERFUL) aim += 3;
+  else if (eyeMood == MOOD_DREAMY) aim += 4;
+  else if (eyeMood == MOOD_ANNOYED) aim -= 4;
   if (eyeEvent == EV_DROWSY) aim -= 2;
   if (eyeEvent == EV_SQUINT) aim = min(aim, 12); // pinhole: constrict to inspect up close
   if (eyeEvent == EV_DOUBLE_TAKE) aim += 6;      // startled dilation on the whip-back
@@ -1207,7 +1307,7 @@ void sensorReadTask(void *pvParameters) {
           int tx = touchLastX, ty = touchLastY;
           tx = tx < 0 ? 0 : (tx > 239 ? 239 : tx); ty = ty < 0 ? 0 : (ty > 239 ? 239 : ty);
           gTreatTap = (1u << 31) | ((uint32_t)tx << 12) | (uint32_t)ty;
-        } else if (currentAnimId < EYE_COUNT) { isJittering = true; jitterEndTime = millis() + 500; }
+        } else if (currentAnimId < EYE_COUNT) { isJittering = true; jitterEndTime = millis() + 500; g_touchTapCount++; }
         else if (currentAnimId == GIF_ID || currentAnimId == SLIDESHOW_ID) gClipNextReq = true;  // flag-only; loop() advances
         break;
       case TOUCH_SWIPE_DOWN:
@@ -3965,33 +4065,37 @@ void renderEffect(int effect, uint32_t now) {
 // is cut by two arcs pinned at the eye corners (cx+-LR, cy); each lid fills from the
 // disc edge to its arc. Apexes ease between random "expression" apertures; blinks
 // sweep both to the equator, skinning the whole ball shut. Per-column vlines with a
-// bit-by-bit integer sqrt — no float in the hot path (C3-safe).
-static uint32_t isqrt32(uint32_t v) {
-  uint32_t r = 0, b = 1u << 30;
-  while (b > v) b >>= 2;
-  while (b) { if (v >= r + b) { v -= r + b; r = (r >> 1) + b; } else r >>= 1; b >>= 2; }
-  return r;
-}
+// bit-by-bit integer sqrt — no float in the hot path (C3-safe). The edge math is eye_lid.h.
 
 void drawEyelids(uint32_t now, int cx, int cy, int LR, bool square = false) {  // LR = lid radius; square = box eye
   static uint32_t nextBlink = 0, blinkStart = 0, nextExpr = 0;   // shortcut: absolute compares, see updateNameGlitch
+  static EyeMood lidMood = MOOD_CALM;                            // re-pick when a newer mood comes or goes, on the
+  static bool lidRepick = false;                                 // first frame no jitter/event/glance holds the lids
+  if (eyeMood != lidMood) {                                      // (a flag: those branches push nextExpr every frame);
+    if (eyeMood > MOOD_DROWSY || lidMood > MOOD_DROWSY) lidRepick = true;   // v1.1's four keep v1.1's timing
+    lidMood = eyeMood;
+  }
   static int topRest = 40, botRest = 12, topTar = 40, botTar = 12;  // lid intrusion, % of LR (100 = to equator)
+  static LidShape topShape = LID_ARCH, botShape = LID_ARCH;          // set with the targets (eye_lid.h)
   const int CLOSE_MS = 80, OPEN_MS = 120;
 
   // Pick a new expression aperture every few seconds; special states only bias the same lids.
   if (nextExpr == 0) nextExpr = now + random(2000, 5000);       // hold normal briefly after boot
-  if (isJittering) { topTar = 26; botTar = 12; nextExpr = now + random(1200, 2500); }
-  else if (eyeEvent == EV_DROWSY) { topTar = 72; botTar = 34; nextExpr = now + random(1800, 3200); }
-  else if (eyeEvent == EV_SCAN) { topTar = 30; botTar = 10; nextExpr = now + random(1000, 2400); }
-  else if (eyeEvent == EV_SQUINT) { topTar = 52; botTar = 36; nextExpr = now + random(1200, 2400); }  // ~12% aperture slit
+  if (isJittering) { topTar = 26; botTar = 12; topShape = botShape = LID_ARCH; nextExpr = now + random(1200, 2500); }
+  else if (eyeEvent == EV_DROWSY) { topTar = 72; botTar = 34; topShape = botShape = LID_ARCH; nextExpr = now + random(1800, 3200); }
+  else if (eyeEvent == EV_SCAN) { topTar = 30; botTar = 10; topShape = botShape = LID_ARCH; nextExpr = now + random(1000, 2400); }
+  else if (eyeEvent == EV_SQUINT) { topTar = 52; botTar = 36; topShape = botShape = LID_ARCH; nextExpr = now + random(1200, 2400); }  // ~12% aperture slit
   else if (eyeEvent == EV_DOUBLE_TAKE) {                                                  // lids fly wide only on the snap-back
     if (now - eventStart >= 330) { topTar = 20; botTar = 8; }
+    topShape = botShape = LID_ARCH;
     nextExpr = now + random(700, 1400);                                                   // hold the wide-eyed look ~1s after
   }
   else if (sideEye) { topTar = 50; botTar = 28; nextExpr = now + random(2000, 3500); }  // narrowed, skeptical stare
-  else if (now >= nextExpr) {
-    chooseMoodExpression(topTar, botTar);
-    nextExpr = now + (eyeMood == MOOD_CURIOUS ? random(2200, 6200)
+  else if (now >= nextExpr || lidRepick) {
+    lidRepick = false;
+    chooseMoodExpression(topTar, botTar, topShape, botShape);
+    nextExpr = now + (botShape == LID_SMILE ? random(1500, 3000)   // a smile is brief
+                    : eyeMood == MOOD_CURIOUS ? random(2200, 6200)
                     : eyeMood == MOOD_DROWSY  ? random(4500, 11000)
                     : random(3000, 9000));
   }
@@ -4007,8 +4111,8 @@ void drawEyelids(uint32_t now, int cx, int cy, int LR, bool square = false) {  /
   // that a direction-blind squint let happen when a sleepy expression met an extreme up-gaze.
   int t = topRest + hnarrow + off * 5 / 10;                     // up (off<0) opens top; down covers it   // ponytail: 5/10 tuned by eye, nudge if stare-up persists
   int b = botRest + hnarrow - off * 5 / 10;                     // up covers bottom; down opens it
-  if (t < 0) t = 0; if (b < 0) b = 0;
-  if (t > 100) t = 100; if (b > 100) b = 100;
+  if (t < 0) t = 0; if (t > 100) t = 100;
+  b = lidBottomPctClamp(b, botShape, square);                  // a round eye's smile may pass 100
   bool blinkAllowed = eyeEvent != EV_DROWSY && eyeEvent != EV_MICROSLEEP;  // both drive their own closure below
   if (nextBlink == 0) nextBlink = now + random(1500, 4000);     // first blink shortly after boot
   if (blinkStart == 0 && blinkAllowed && (eyeBlinkRequest || now >= nextBlink)) {
@@ -4027,7 +4131,8 @@ void drawEyelids(uint32_t now, int cx, int cy, int LR, bool square = false) {  /
       b += (100 - b) * q / OPEN_MS;
     } else {                                                    // blink done -> schedule next (20% quick double-blink)
       blinkStart = 0;
-      nextBlink = now + (random(100) < 20 ? random(120, 220) : random(2500, 6000));
+      uint16_t blo, bhi; int dbl; moodBlinkGap(blo, bhi, dbl);
+      nextBlink = now + (random(100) < dbl ? random(120, 220) : random(blo, bhi));
     }
   }
   if (eyeEvent == EV_DROWSY) {                                  // one slow, heavy blink inside the droop
@@ -4076,19 +4181,16 @@ void drawEyelids(uint32_t now, int cx, int cy, int LR, bool square = false) {  /
     if (ayB < bot) canvas->fillRect(x0, ayB, w, bot - ayB, skin);   // bottom lid slab up to its edge
     return;
   }
-  bool flatT = ayT >= cy - 1, flatB = ayB <= cy + 1;            // apex at the equator -> lid drawn flat shut
   // pin the lid corners a few px inside the ball rim (CR) but still skin out to the rim (LR):
   // the outermost ring closes to a solid skin cap, so the almond's corners never bleed bare white.
   const int CR = LR - 4;
-  int kT = 0, rT = 0, kB = 0, rB = 0;
-  if (!flatT) { kT = (CR * CR + cy * cy - ayT * ayT) / (2 * (cy - ayT)); rT = kT - ayT; }
-  if (!flatB) { kB = (CR * CR + cy * cy - ayB * ayB) / (2 * (cy - ayB)); rB = ayB - kB; }
+  LidEdge eT = lidTop(cy, CR, ayT, topShape), eB = lidBottom(cy, CR, ayB, botShape);   // apex at the equator -> flat shut
   for (int x = cx - LR; x <= cx + LR; x++) {
     int dx = x - cx;
     int h = (int)isqrt32((uint32_t)(LR * LR - dx * dx));        // lid-disc half-height this column (to the ball rim)
     if (dx <= -CR || dx >= CR) { canvas->drawFastVLine(x, cy - h, 2 * h + 1, skin); continue; }  // corner: closed skin cap
-    int yT = flatT ? cy : kT - (int)isqrt32((uint32_t)(rT * rT - dx * dx));
-    int yB = flatB ? cy : kB + (int)isqrt32((uint32_t)(rB * rB - dx * dx));
+    int yT = lidY(eT, dx, cy, true);
+    int yB = lidY(eB, dx, cy, false);
     if (yT > cy - h) canvas->drawFastVLine(x, cy - h, yT - (cy - h), skin);  // top lid: disc edge down to arc
     if (yB < cy + h) canvas->drawFastVLine(x, yB, cy + h - yB, skin);        // bottom lid: arc down to disc edge
   }
@@ -4121,6 +4223,12 @@ static void drawBloodshot(int cx, int cy, int R, uint8_t alpha, uint32_t seed) {
 }
 
 void renderEye(int theme, uint32_t now) {
+    eyeMood = resolveMood(eyeMoodBase, gTemper.state(now));    // scared/annoyed override the personality
+    static EyeMood shownMood = MOOD_COUNT;                       // one line per change: the panel cannot show
+    if (eyeMood != shownMood) {                                 // 1 or 2 pokes; a log can (and an entry's personality, if new)
+      Serial.printf("[eye] mood %s\n", moodName(eyeMood)); shownMood = eyeMood;
+    }
+    if (gTemper.takeExitRoll() && eyeEvent == EV_NONE) { eyeEvent = EV_ROLL; eventStart = now; }   // annoyed, then "fine, whatever"
     if (eyeEvent == EV_ROLL) {                                   // scripted: iris/pupil roll in place (ball + lids stay put)
       if (now - eventStart >= ROLL_MS) { curX = curY = 120; finishEyeEvent(now, 400); }
       curX = curY = 120;                                          // hold the eyeball centered; orbit is applied below
@@ -4176,7 +4284,8 @@ void renderEye(int theme, uint32_t now) {
           pauseStartTime = now;
           microUsedThisPause = false;
           nextMicroSaccade = now + random(1800, 3600);
-          stateEndTime = now + (sideEye ? moodSideEyePauseMs() : moodPauseMs());  // linger on a deliberate side-eye
+          stateEndTime = now + (sideEye ? moodSideEyePauseMs() : gazePeek ? (uint32_t)random(600, 1000) : moodPauseMs());  // linger on a deliberate side-eye
+          gazePeek = false;
           if (!sideEye && snapSpeed > 24.0f && random(100) < moodLandingBlinkChance()) eyeBlinkRequest = true;
         }
         else {
@@ -4215,6 +4324,7 @@ void renderEye(int theme, uint32_t now) {
             }
             snapSpeed = snapSpeed * moodSpeedPct() / 100.0f;
             if (snapSpeed < 1.5f) snapSpeed = 1.5f;
+            moodGazeBias(newTarX, newTarY);
             tarX = newTarX; tarY = newTarY; eyeState = MOVING; stateEndTime = now + 1500;
           }
         }
@@ -4238,6 +4348,10 @@ void renderEye(int theme, uint32_t now) {
       applyScanOffset(now, puX, puY);
       applyMicroSaccade(now, puX, puY);
       applySquintInspect(now, puX, puY);
+    }
+    if (eyeMood == MOOD_SCARED) {                                // tremble: +-1 px, a new offset each frame
+      int jx = random(-1, 2), jy = random(-1, 2);
+      irX += jx; irY += jy; puX += jx; puY += jy;
     }
 
     switch(theme) {
@@ -5502,6 +5616,7 @@ static void applyEyeTap(const ImuTap& t, uint32_t now) {
     isJittering = true; jitterEndTime = now + 220;   // shorter than the shake glitch: a flinch
     return;
   }
+  if (eyeMood == MOOD_SHY) { d.dx = -d.dx; d.dy = -d.dy; }   // shy: glances AWAY from whoever tapped
   tarX = 120.0f + d.dx * 75.0f;                      // 75, matching the deliberate side-eye's own excursion:
   tarY = 120.0f + d.dy * 75.0f;                      // 62 sat INSIDE the idle wander range (curX +/- 35), so a
                                                      // correct glance was indistinguishable from ordinary wandering
@@ -5529,7 +5644,7 @@ void loop() {
     gBatt.feed(gBatSimMv ? gBatSimMv : readBatteryMv(), millis());
     if (gBatt.state() != prevB) {
       backlightSet(effectiveBrightness());
-      if (gBatt.state() == BATT_LOW && currentAnimId < EYE_COUNT) eyeMood = MOOD_DROWSY;
+      if (gBatt.state() == BATT_LOW && currentAnimId < EYE_COUNT) eyeMoodBase = MOOD_DROWSY;   // the base: renderEye re-resolves eyeMood every frame
     }
     // USB power = desk toy: refresh the idle timer so sleepMin never fires while plugged in, and
     // unplugging starts a FRESH sleepMin window (a stale timer would sleep the toy the instant
@@ -5629,7 +5744,7 @@ void loop() {
   if (gCfgSetMs && millis() - gCfgSetMs < 250) { delay(1); return; }
   if (g_shakeReq) {                       // shake: eye glitch, or a per-mode disturb
     g_shakeReq = false;
-    if (currentAnimId < EYE_COUNT) { isJittering = true; jitterEndTime = now + 500; }
+    if (currentAnimId < EYE_COUNT) { isJittering = true; jitterEndTime = now + 500; gTemper.hit(HIT_SHAKE, now); }
     else g_disturbGen++;                  // effects pick this up where their own state lives
   }
   if (g_tapEvent) {                       // tap: axis chooses the reaction
@@ -5642,8 +5757,10 @@ void loop() {
     Serial.printf("[tap] FIRE raw=%02X axis=%u neg=%u num=%u  lag %lu ms  eyeEvent=%d eyeState=%d id=%u\n",
                   (unsigned)g_lastTapRaw, tp.axis, (unsigned)tp.negative, tp.num,
                   (unsigned long)(now - g_lastTapRawMs), (int)eyeEvent, (int)eyeState, currentAnimId);
-    if (currentAnimId < EYE_COUNT) applyEyeTap(tp, now);
+    if (currentAnimId < EYE_COUNT) { applyEyeTap(tp, now); gTemper.hit(HIT_TAP, now); }
   }
+  { static uint32_t touchSeen = 0; uint32_t c = g_touchTapCount;   // a touch tap is a poke too
+    if (c != touchSeen) { touchSeen = c; if (currentAnimId < EYE_COUNT) gTemper.hit(HIT_TAP, now); } }
   if (imuPresent && isPlayableId(currentAnimId) && animWantsFlip(currentAnimId)) { static uint32_t t=0; if (now-t>=200) { t=now; setPanelRotation(imuRotation()); } }   // accel auto-flip, only for modes with an "up" (see animWantsFlip); the rest hold their entry frame
   if (g_pendingAnim >= 0) {
     currentAnimId = (uint8_t)g_pendingAnim;
