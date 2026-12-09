@@ -5812,13 +5812,14 @@ void loop() {
     // from its own GRAM, so the image holds while we're out.
     // Radio-gated: ESP-NOW would drop packets across a sleep, and audio modes run uncapped anyway
     // (frameDelay 0), so this can only ever fire in the non-audio modes -- which is the 362-days-a-year case.
-    uint32_t gap = nextFrameTime - now;
-    if (kLightSleepOk && !radioOn && gap > 3 && !hostActive()) {   // <=3ms isn't worth the wake latency;
+    // Fresh, not from `now`: onAnimEnter() and the rest can run tens of ms after the loop-top snapshot,
+    // and a stale gap could arm a negative nap, i.e. a uint64 one of ~584,000 years.
+    int32_t leftUs = (int32_t)(nextFrameTime * 1000u - (uint32_t)micros());   // both are esp_timer
+    if (kLightSleepOk && !radioOn && leftUs > 3000 && !hostActive()) {   // <=3ms isn't worth the wake latency;
                                                   // a talking host makes naps eat RX bytes -- spin instead
-      // To the deadline in us, less NAP_WAKE_US: a nap overshoots its timer by 137 us median, 370 max
-      // (measured 2026-12-09). The old (gap - 1) ms off a truncated millis() woke 0.1-1.1 ms early.
-      int32_t leftUs = (int32_t)(nextFrameTime * 1000u - (uint32_t)micros());   // both are esp_timer
-      esp_sleep_enable_timer_wakeup((uint64_t)(leftUs - NAP_WAKE_US));         // gap > 3: leftUs > 2000
+      // To the deadline less NAP_WAKE_US: a nap overshoots its timer by 137 us median, 370 max (measured
+      // 2026-12-09). The old (gap - 1) ms off a truncated millis() woke 0.1-1.1 ms early.
+      esp_sleep_enable_timer_wakeup((uint64_t)(leftUs - NAP_WAKE_US));
       esp_light_sleep_start();                      // millis()/esp_timer stay correct across this
       napped = true;
 #if defined(BOARD_WAVESHARE_128)
