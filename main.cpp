@@ -40,6 +40,7 @@
 #include "vga_font.h"
 #include "vga_draw.h"
 #include "nfo_crawl.h"   // pulls in nfo.h
+#include "level.h"
 #if OCELLUS_AUDIO
 #include <WiFi.h>
 #include <esp_now.h>
@@ -68,6 +69,7 @@ static int gBatSimMv = 0;              // {"cmd":"batsim","mv":N} override for b
 
 void renderSlideshow(uint32_t now);
 static void greetzOnEnter();           // defined near renderGreetz; onAnimEnter calls it on entry
+static void levelOnEnter();            // defined near renderLevel; onAnimEnter calls it on entry
 static void gifRelease();              // defined near renderGif; onAnimEnter frees the decoder on exit
 static void carouselOverlay();          // defined above loop(); draws the carousel name strip
 static void profDump();                 // defined beside profTick; {"cmd":"prof"} dumps the per-id table
@@ -1127,6 +1129,7 @@ void onAnimEnter(uint8_t id) {
   if (id == EYE_COUNT) { for (int i = 0; i < 24; i++) initMatrixColumn(i); assignMatrixNameCols(); }  // Matrix (first effect): fresh columns + name columns
   if (id == PIPES_ID) g_pipesReset = true;                                // clear stale frame from the prior effect
   if (id == FLUID_ID) resetFluid();                                       // fresh liquid on entry
+  if (id == LEVEL_ID) levelOnEnter();                                     // bubble starts centred and floats to its rest
   if (id == TREATCAT_ID) treatcatOnEnter();   // drop a stale tap + any in-progress fortune (keeps the endless treat count)
   if (id == GREETZ_ID) greetzOnEnter();       // fresh shuffle + offset on every entry
 #if OCELLUS_AUDIO
@@ -1141,7 +1144,7 @@ void onAnimEnter(uint8_t id) {
 #if OCELLUS_AUDIO
   else if (id == AUDIO_DEBUG_ID || id == WATERFALL_ID) setPanelRotation(2);  // same lock, flipped: rotation 0 reads upside-down on the Waveshare board
 #endif
-  else if (id == YINYANG_ID || id == FLUID_ID) setPanelRotation(0);      // lock the frame: auto-flip would jerk the disc / fight the sim
+  else if (id == YINYANG_ID || id == FLUID_ID || id == LEVEL_ID) setPanelRotation(0);   // lock the frame: auto-flip would jerk the disc / fight the sim / misread the bubble
   else                           setPanelRotation(imuRotation());        // everyone else ENTERS at true gravity; animWantsFlip decides
                                                                          // whether it keeps tracking (loop) or holds this frame for good
 #if OCELLUS_AUDIO
@@ -1478,7 +1481,7 @@ void multiClick() {
                   : (base == TREATCAT_ID) ? GREETZ_ID                   // 46 -> 47
                   : (base == GREETZ_ID) ? GIF_ID                        // 47 -> 48
                   : (base == GIF_ID) ? ATLAS_BASE                       // 48 -> 49 (first ported effect)
-                  : (base >= ATLAS_BASE) ? (base + 1 < ANIM_COUNT ? (uint8_t)(base + 1) : EYE_COUNT)  // 49..54 -> +1; 55 wraps to Matrix
+                  : (base >= ATLAS_BASE) ? (base + 1 < ANIM_COUNT ? (uint8_t)(base + 1) : EYE_COUNT)  // 49..55 -> +1; 56 (Level) wraps to Matrix
                   : (uint8_t)(EYE_COUNT + ((base - EYE_COUNT + 1) % EFFECT_COUNT));
   }
 }
@@ -4682,6 +4685,23 @@ void renderFluid(uint32_t /*now*/) {        // no IMU: static resting puddle in 
 }
 #endif
 
+// --- Level (registry id 56 = LEVEL_ID) --------------------------------------------------------------------
+// Spirit level, logic and drawing in level.h. Board-agnostic like the sensor screen: with no IMU it shows
+// a centred bubble and "no IMU". Rotation is locked to 0 on entry, so screenGravity reads true.
+static level::State gLevel;
+static uint32_t gLevelLastMs = 0;
+static void levelOnEnter() { gLevel = level::State{}; gLevelLastMs = 0; }
+void renderLevel(uint32_t now) {
+  int16_t ax, ay, az;
+  float gx = 0, gy = 0, gz = 1;
+  bool have = imuPresent && imuLatestAccel(&ax, &ay, &az);
+  if (have) { screenGravity(ax, ay, gx, gy); gz = (float)az / ACCEL_COUNTS_PER_G; }
+  float dt = gLevelLastMs ? (float)(now - gLevelLastMs) * 0.001f : 0.0f;   // first frame cannot inherit a mode-switch gap
+  gLevelLastMs = now;
+  level::step(gLevel, gx, gy, gz, dt);
+  level::render(canvas->getFramebuffer(), gLevel, gx, gy, gz, have);
+}
+
 // --- Sensor debug (registry id 42 = DEBUG_ID) ------------------------------------------------------------
 // Dev screen: raw accel/gyro/battery/touch + an arrow pointing where the fluid computes "down".
 // Reach it with `flash.py s3-touch --anim 42` (or {"cmd":"anim","id":42}); it's not in the button cycle.
@@ -5911,12 +5931,12 @@ void loop() {
   if (gCarouselOpen) carouselBandRestore();   // undo last frame's strip BEFORE the renderer runs
 #endif
   if (id == PIPES_ID || id == SLIDESHOW_ID || id == BOIDS_ID || id == SWIRL_ID || id == TREATCAT_ID ||
-      id == GIF_ID || id == QR_ID || (id >= ATLAS_BASE && id < ANIM_COUNT)) {
+      id == GIF_ID || id == QR_ID || (id >= ATLAS_BASE && id < ATLAS_END) || id == LEVEL_ID) {
     // no clear: pipes accumulate; slideshow keeps its blitted slide resident (loaded on change
     // only); boids fades its own trail (fadeFrame) instead of hard-clearing; swirl's upscale
     // writes every pixel; the GIF player needs frame persistence for disposal modes; QR clears
     // itself on repaint and holds the frame otherwise (flush skip); the atlas
-    // effects self-cover (blitUp writes every pixel; the draw effects fillScreen their own bg)
+    // effects self-cover (blitUp writes every pixel; the draw effects fillScreen their own bg); Level writes every pixel
   } else {
     canvas->fillScreen(BLACK);
   }
@@ -5928,7 +5948,8 @@ void loop() {
   else if (id == TREATCAT_ID)             renderTreatcat(now);      // id 46: interactive treat cat
   else if (id == GREETZ_ID)               renderGreetz(now);        // id 47: greetz scroller
   else if (id == GIF_ID)                  renderGif(now);           // id 48: animated GIFs off LittleFS
-  else if (id >= ATLAS_BASE && id < ANIM_COUNT) renderAtlas(id - ATLAS_BASE, now);   // ids 49..55: ported lab effects (before the AUDIO_BASE catch-all)
+  else if (id >= ATLAS_BASE && id < ATLAS_END) renderAtlas(id - ATLAS_BASE, now);   // ids 49..55: ported lab effects (before the AUDIO_BASE catch-all)
+  else if (id == LEVEL_ID)                renderLevel(now);         // id 56: spirit level
   else if (id == DEBUG_ID)                renderSensorDebug(now);   // id 42: dev sensor screen
 #if OCELLUS_AUDIO
   else if (id == AUDIO_DEBUG_ID)          renderAudioDebug(now);    // id 43: dev ESP-NOW/audio telemetry
