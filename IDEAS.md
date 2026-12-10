@@ -20,8 +20,9 @@ A spirit level on the round panel (`level.h`, `test/test_level`).
   With no IMU it shows a centred bubble and "no IMU".
 
 To check on hardware:
-- Axis signs. The bubble must go to the HIGH side. `screenGravity` is the same mapping Fluid uses, but
-  nothing has yet tested the `az` sign or the bubble direction on a real board.
+- Bubble direction. The bubble must go to the HIGH side. It uses `screenGravity`, the mapping Fluid's
+  pool already proves on hardware, so only a look at a tilted board is missing. The `az` sign cannot
+  matter: Level uses only |gz|.
 - Accel offset. The QMI8658 reads a few mg off zero per chip (the gyro has the same problem, see
   `GyroBiasCal`). One degree is ~17 mg, so a unit may never read 0.0 on a level table. Idea 6 fixes
   this.
