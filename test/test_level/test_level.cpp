@@ -137,6 +137,51 @@ void test_render_matches_the_per_pixel_reference() {
     }
 }
 
+void test_one_tap_zeroes_on_the_reading() {
+  Zero z;
+  TEST_ASSERT_TRUE(zeroTap(z, 0.012f, -0.007f, 1000));
+  TEST_ASSERT_EQUAL_FLOAT(0.012f, z.ox); TEST_ASSERT_EQUAL_FLOAT(-0.007f, z.oy);
+  TEST_ASSERT_TRUE(zeroAwaitingFlip(z, 1000 + FLIP_MS - 1));
+  TEST_ASSERT_FALSE(zeroAwaitingFlip(z, 1000 + FLIP_MS));
+}
+// A surface tilted 2 degrees and a chip 15 mg off: the flip-average finds the chip, not the surface.
+void test_the_flip_average_cancels_the_surface() {
+  const float sx = sinf(2 * D2R) * 0.6f, sy = sinf(2 * D2R) * 0.8f, ox = 0.015f, oy = -0.004f;
+  Zero z;
+  TEST_ASSERT_TRUE(zeroTap(z, sx + ox, sy + oy, 5000));            // facing one way
+  TEST_ASSERT_TRUE(zeroTap(z, -sx + ox, -sy + oy, 20000));         // half a turn later, same spot
+  TEST_ASSERT_FLOAT_WITHIN(1e-6f, ox, z.ox);
+  TEST_ASSERT_FLOAT_WITHIN(1e-6f, oy, z.oy);
+  TEST_ASSERT_FALSE(zeroAwaitingFlip(z, 20001));
+}
+void test_a_late_second_tap_starts_over() {
+  Zero z;
+  zeroTap(z, 0.02f, 0.0f, 0);
+  TEST_ASSERT_TRUE(zeroTap(z, -0.01f, 0.0f, FLIP_MS + 5));
+  TEST_ASSERT_EQUAL_FLOAT(-0.01f, z.ox);                            // a fresh first tap, not an average
+  TEST_ASSERT_TRUE(zeroAwaitingFlip(z, FLIP_MS + 6));
+}
+void test_a_tilted_unit_is_not_zeroed() {
+  Zero z;
+  zeroTap(z, 0.01f, 0.01f, 0);
+  float gx, gy, gz; tilted(8, 30, gx, gy, gz);                      // 8 degrees: nobody's chip is that far off
+  TEST_ASSERT_FALSE(zeroTap(z, gx, gy, 100));
+  TEST_ASSERT_EQUAL_FLOAT(0.01f, z.ox);                             // unchanged, and still waiting for the flip
+  TEST_ASSERT_TRUE(zeroAwaitingFlip(z, 200));
+}
+// The readout's low-pass: settles on the input, at any frame rate.
+void test_readout_filter_settles_at_any_frame_rate() {
+  State a, b;
+  step(a, 0, 0, 1, 0); step(b, 0, 0, 1, 0);
+  for (int i = 0; i < 6; i++)  step(a, 0.05f, 0, 1, 0.1f);
+  for (int i = 0; i < 60; i++) step(b, 0.05f, 0, 1, 0.01f);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, a.fx, b.fx);
+  for (int i = 0; i < 30; i++) step(a, 0.05f, 0, 1, 0.1f);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.05f, a.fx);
+  State c; step(c, 0.03f, 0.02f, 0.9f, 0);                         // the first reading seeds it: no slide from 0
+  TEST_ASSERT_EQUAL_FLOAT(0.03f, c.fx);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_tilt_reads_degrees);
@@ -149,5 +194,10 @@ int main(int, char**) {
   RUN_TEST(test_edge_angle_folds_onto_the_nearest_quarter_turn);
   RUN_TEST(test_render_marks_level_in_green);
   RUN_TEST(test_render_matches_the_per_pixel_reference);
+  RUN_TEST(test_one_tap_zeroes_on_the_reading);
+  RUN_TEST(test_the_flip_average_cancels_the_surface);
+  RUN_TEST(test_a_late_second_tap_starts_over);
+  RUN_TEST(test_a_tilted_unit_is_not_zeroed);
+  RUN_TEST(test_readout_filter_settles_at_any_frame_rate);
   return UNITY_END();
 }

@@ -19,15 +19,24 @@ A spirit level on the round panel (`level.h`, `test/test_level`).
 - It draws straight into the framebuffer (no GFX calls). Rotation is locked to 0 on entry, like Fluid.
   With no IMU it shows a centred bubble and "no IMU".
 
+**Zeroing.** The QMI8658 reads a few mg off flat, a different amount per chip, and one degree is about
+17 mg. Without zeroing, a unit may never read 0.0 on a level table.
+- Tap the flat view once and the current reading becomes zero, which is right on a level surface.
+- Then, within 60 s, turn the unit half a turn on the same spot and tap again. The surface's own tilt
+  reverses in the board's frame while the chip's offset does not, so the average of the two taps is
+  the offset alone. That makes any flat surface good enough.
+- A reading more than ~5.7 degrees off flat is refused ("too tilted"): it is a tilted unit, not a
+  chip. A tap on the edge view says "lay it flat".
+- The zero lives in its own NVS key (`lvlzero`, like `lastid`), not in the config. The log prints
+  `[level] zero tap|flip <ox> <oy> g` on each accepted tap.
+- The readout now reads a low-passed gravity (0.3 s), so the tenths do not flicker. The bubble keeps
+  its own spring on the raw reading.
+
 To check on hardware:
 - Bubble direction. The bubble must go to the HIGH side. It uses `screenGravity`, the mapping Fluid's
   pool already proves on hardware, so only a look at a tilted board is missing. The `az` sign cannot
   matter: Level uses only |gz|.
-- Accel offset. The QMI8658 reads a few mg off zero per chip (the gyro has the same problem, see
-  `GyroBiasCal`). One degree is ~17 mg, so a unit may never read 0.0 on a level table. Idea 6 fixes
-  this.
-- Readout jitter. The readout uses the raw snapshot; the bubble is filtered. If the tenths flicker,
-  low-pass the readout.
+- Zeroing (above). It has run on no board: F stands on edge, so a tap there only says "lay it flat".
 
 Measured on F (a ship board standing on edge, so mostly the edge view):
 - The first cut drew pixel by pixel and cost **26 ms** a frame. That gave 25 fps, pinned the flush
@@ -94,8 +103,3 @@ risks:
 - It conflicts with `imu-poweroff`, which turns the IMU off in deep sleep for power.
 
 The cost in sleep current decides between the two.
-
-### 6. Level zero
-Calibrate the level on a known-flat surface: tap to zero, and keep the per-chip accel offset in NVS.
-Then flip the unit 180 degrees on the same spot and average the two readings. That cancels the
-surface's own tilt as well as the chip's offset.

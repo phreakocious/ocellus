@@ -520,6 +520,7 @@ EyeTemper gTemper;                   // the eye's memory of being jostled (eye_t
 volatile bool     g_shakeReq = false;
 volatile uint32_t g_disturbGen = 0;
 volatile bool     gDiceRollReq = false;   // a touch tap in Dice (set in sensorReadTask, flag-only; renderDice rolls)
+volatile bool     gLevelZeroReq = false;  // a touch tap in Level (flag-only; renderLevel zeroes)
 // TEMP INSTRUMENTATION -- REVERT ME: why do side taps appear to do nothing?
 volatile int8_t  g_dbgTapDx = 0, g_dbgTapDy = 0;   // last TapDir applyEyeTap computed
 volatile int16_t g_dbgTapTarX = -1, g_dbgTapTarY = -1;  // the target it set
@@ -1339,6 +1340,7 @@ void sensorReadTask(void *pvParameters) {
         } else if (currentAnimId < EYE_COUNT) { isJittering = true; jitterEndTime = millis() + 500; g_touchTapCount++; }
         else if (currentAnimId == GIF_ID || currentAnimId == SLIDESHOW_ID) gClipNextReq = true;  // flag-only; loop() advances
         else if (currentAnimId == DICE_ID) gDiceRollReq = true;                                  // flag-only; renderDice rolls
+        else if (currentAnimId == LEVEL_ID) gLevelZeroReq = true;                                // flag-only; renderLevel zeroes
         break;
       case TOUCH_SWIPE_DOWN:
         // Mode-scoped: only these two modes claim swipe-down, so the gesture stays free for the
@@ -4721,18 +4723,48 @@ void renderFluid(uint32_t /*now*/) {        // no IMU: static resting puddle in 
 // --- Level (registry id 56 = LEVEL_ID) --------------------------------------------------------------------
 // Spirit level, logic and drawing in level.h. Board-agnostic like the sensor screen: with no IMU it shows
 // a centred bubble and "no IMU". Rotation is locked to 0 on entry, so screenGravity reads true.
+// A tap on the flat view zeroes it (level.h Zero, kept in NVS): one tap on a level surface, or a second
+// tap after half a turn on the same spot, which cancels the surface's own tilt.
 static level::State gLevel;
-static uint32_t gLevelLastMs = 0;
-static void levelOnEnter() { gLevel = level::State{}; gLevelLastMs = 0; }
+static level::Zero gLevelZero;
+static bool gLevelZeroLoaded = false;
+static uint32_t gLevelLastMs = 0, gLevelNoteUntil = 0;
+static const char* gLevelNote = nullptr;
+static void levelOnEnter() {
+  gLevel = level::State{}; gLevelLastMs = 0; gLevelZeroReq = false;
+  if (!gLevelZeroLoaded) { levelZeroLoad(gLevelZero.ox, gLevelZero.oy); gLevelZeroLoaded = true; }
+}
 void renderLevel(uint32_t now) {
   int16_t ax, ay, az;
   float gx = 0, gy = 0, gz = 1;
   bool have = imuPresent && imuLatestAccel(&ax, &ay, &az);
-  if (have) { screenGravity(ax, ay, gx, gy); gz = (float)az / ACCEL_COUNTS_PER_G; }
+  if (have) {
+    screenGravity(ax, ay, gx, gy); gz = (float)az / ACCEL_COUNTS_PER_G;
+    gx -= gLevelZero.ox; gy -= gLevelZero.oy;      // the chip's own offset, from zeroing
+  }
   float dt = gLevelLastMs ? (float)(now - gLevelLastMs) * 0.001f : 0.0f;   // first frame cannot inherit a mode-switch gap
   gLevelLastMs = now;
   level::step(gLevel, gx, gy, gz, dt);
-  level::render(canvas->getFramebuffer(), gLevel, gx, gy, gz, have);
+  if (gLevelZeroReq) {
+    gLevelZeroReq = false;
+    const char* note = "lay it flat";
+    if (have && !gLevel.edge) {
+      bool second = level::zeroAwaitingFlip(gLevelZero, now);
+      float ox = gLevelZero.ox, oy = gLevelZero.oy;
+      if (level::zeroTap(gLevelZero, gLevel.fx + ox, gLevel.fy + oy, now)) {   // the raw reading: undo the old zero
+        gLevel.fx -= gLevelZero.ox - ox; gLevel.fy -= gLevelZero.oy - oy;     // keep the readout's filter in the new frame
+        levelZeroSave(gLevelZero.ox, gLevelZero.oy);
+        Serial.printf("[level] zero %s %.4f %.4f g\n", second ? "flip" : "tap", gLevelZero.ox, gLevelZero.oy);
+        note = "zeroed";
+      } else {
+        note = "too tilted";
+      }
+    }
+    gLevelNote = note; gLevelNoteUntil = now + 2000;
+  }
+  const char* note = (int32_t)(gLevelNoteUntil - now) > 0 ? gLevelNote
+                   : (!gLevel.edge && level::zeroAwaitingFlip(gLevelZero, now)) ? "turn 180\xF8, tap" : nullptr;
+  level::render(canvas->getFramebuffer(), gLevel, gLevel.fx, gLevel.fy, gLevel.fz, have, note);
 }
 
 // --- Dice (registry id 57 = DICE_ID) ---------------------------------------------------------------------

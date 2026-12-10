@@ -22,7 +22,11 @@ constexpr float EDGE_ON_G = 0.45f, EDGE_OFF_G = 0.55f;   // |gz| hysteresis betw
 constexpr float W = 9.0f;                          // spring rate (rad/s); critically damped, settles in ~0.6 s
 constexpr int RINGS[] = {8, 16, 40, 80};
 
-struct State { float x = 0, y = 0, vx = 0, vy = 0; bool edge = false; };
+constexpr float READ_TAU_S = 0.3f;                 // the readout's low-pass: the bubble has its own spring
+struct State {
+  float x = 0, y = 0, vx = 0, vy = 0; bool edge = false;
+  float fx = 0, fy = 0, fz = 1; bool fInit = false;  // gravity for the readout, low-passed
+};
 
 constexpr uint16_t rgb(int r, int g, int b) { return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)); }
 inline uint16_t mix(uint16_t a, uint16_t b, int t) {   // t 0..256: a -> b
@@ -54,8 +58,11 @@ inline void target(float gx, float gy, float gz, float& tx, float& ty) {
 inline void step(State& s, float gx, float gy, float gz, float dt) {
   float az = fabsf(gz);
   if (s.edge ? az > EDGE_OFF_G : az < EDGE_ON_G) s.edge = !s.edge;
+  if (!s.fInit) { s.fx = gx; s.fy = gy; s.fz = gz; s.fInit = true; }
   if (!(dt > 0.0f)) return;
   if (dt > 0.1f) dt = 0.1f;                        // a stalled frame must not fling the bubble
+  float k = 1.0f - expf(-dt / READ_TAU_S);
+  s.fx += (gx - s.fx) * k; s.fy += (gy - s.fy) * k; s.fz += (gz - s.fz) * k;
   float tx, ty; target(gx, gy, gz, tx, ty);
   int n = (int)(dt * 240.0f) + 1; float h = dt / n;
   for (int i = 0; i < n; i++) {
@@ -110,7 +117,7 @@ inline uint16_t shade(const uint16_t* lut, int r2) { return lut[(r2 * SHADE_K) >
 
 // Draws every pixel of the frame (loop() skips its clear for this mode). Row spans, no per-pixel divide
 // or call: the per-pixel version cost 26 ms a frame on the S3 (fps 25, flush clock pinned at 240).
-inline void render(uint16_t* fb, const State& s, float gx, float gy, float gz, bool haveImu) {
+inline void render(uint16_t* fb, const State& s, float gx, float gy, float gz, bool haveImu, const char* note = nullptr) {
   const float deg = s.edge ? fabsf(edgeDeg(gx, gy)) : tiltDeg(gx, gy, gz);
   const uint16_t mark = (haveImu && deg < LEVEL_DEG) ? LEVEL_GREEN : LEVEL_AMBER;
   float m = sqrtf(gx * gx + gy * gy);
@@ -188,12 +195,36 @@ inline void render(uint16_t* fb, const State& s, float gx, float gy, float gz, b
     }
   }
 
+  if (note) {                                      // a one-line prompt near the top, 1x with a shadow
+    int x = CX - (int)strlen(note) * VGA_FONT_W / 2;
+    text(fb, x + 1, CY - 87, note, 1, BG);
+    text(fb, x, CY - 88, note, 1, INK);
+  }
   char buf[16];
   if (!haveImu) { label(fb, CX, CY + 64, "no IMU", INK); return; }
   snprintf(buf, sizeof buf, "%.1f\xF8", deg);      // 0xF8 is the degree sign in CP437
   const uint16_t ink = deg < LEVEL_DEG ? LEVEL_GREEN : INK;
   if (s.edge) label(fb, CX - (int)(52 * ux), CY - (int)(52 * uy), buf, ink);   // on the air side of the surface
   else        label(fb, CX, CY + 68, buf, ink);
+}
+
+// Zeroing, flat view only. The first tap takes the reading as zero, which is right on a level
+// surface. A second tap within FLIP_MS, after turning the unit half a turn on the same spot, takes the
+// average: the surface's own tilt reverses in the board's frame and the chip's offset does not, so the
+// average is the offset alone and any flat surface will do. Readings are raw (before any offset).
+constexpr uint32_t FLIP_MS = 60000;
+constexpr float ZERO_MAX_G = 0.1f;                 // ~5.7 deg: a chip is a few mg off; more than this is a tilted unit
+struct Zero { float ox = 0, oy = 0, ax = 0, ay = 0; uint32_t firstMs = 0; bool awaitingFlip = false; };
+inline bool zeroAwaitingFlip(const Zero& z, uint32_t now) { return z.awaitingFlip && now - z.firstMs < FLIP_MS; }
+// False, and nothing changes, when the reading is too far off level to be a chip's offset.
+inline bool zeroTap(Zero& z, float rx, float ry, uint32_t now) {
+  if (rx * rx + ry * ry > ZERO_MAX_G * ZERO_MAX_G) return false;
+  if (zeroAwaitingFlip(z, now)) {
+    z.ox = (z.ax + rx) * 0.5f; z.oy = (z.ay + ry) * 0.5f; z.awaitingFlip = false;
+  } else {
+    z.ax = z.ox = rx; z.ay = z.oy = ry; z.firstMs = now; z.awaitingFlip = true;
+  }
+  return true;
 }
 
 }  // namespace level

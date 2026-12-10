@@ -52,3 +52,20 @@ void resumeIdSave(uint8_t id) {
   p.putUChar("lastid", id);
   p.end();
 }
+
+void levelZeroLoad(float& ox, float& oy) {
+  float v[2] = {0, 0};
+  Preferences p;
+  p.begin("ocellus", true);
+  if (p.getBytes("lvlzero", v, sizeof v) != sizeof v) v[0] = v[1] = 0;   // blank or a different size: no zero
+  p.end();
+  ox = v[0]; oy = v[1];
+}
+
+void levelZeroSave(float ox, float oy) {
+  float v[2] = {ox, oy};
+  Preferences p;
+  p.begin("ocellus", false);
+  p.putBytes("lvlzero", v, sizeof v);
+  p.end();
+}
