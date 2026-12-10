@@ -500,6 +500,7 @@ EyeMood eyeMood = MOOD_CALM;                   // the mood on screen this frame 
 EyeMood eyeMoodBase = MOOD_CALM;               // the personality it returns to after a reactive mood
 bool eyeBlinkRequest = false;                  // punctuation blink requested by the motion state machine
 uint32_t pauseStartTime = 0;
+static FingerGaze gFingerGaze;                 // a finger on the panel: gaze, petting (finger_gaze.h)
 uint32_t nextMicroSaccade = 0, microUntil = 0;
 int microDx = 0, microDy = 0, scanDir = 1;
 bool microUsedThisPause = false;
@@ -4118,6 +4119,7 @@ void drawEyelids(uint32_t now, int cx, int cy, int LR, bool square = false) {  /
   // Pick a new expression aperture every few seconds; special states only bias the same lids.
   if (nextExpr == 0) nextExpr = now + random(2000, 5000);       // hold normal briefly after boot
   if (isJittering) { topTar = 26; botTar = 12; topShape = botShape = LID_ARCH; nextExpr = now + random(1200, 2500); }
+  else if (fingerGazePetted(gFingerGaze, now)) { topTar = 28; botTar = 116; topShape = LID_ARCH; botShape = LID_SMILE; nextExpr = now + 800; }   // petted: the smile
   else if (eyeEvent == EV_DROWSY) { topTar = 72; botTar = 34; topShape = botShape = LID_ARCH; nextExpr = now + random(1800, 3200); }
   else if (eyeEvent == EV_SCAN) { topTar = 30; botTar = 10; topShape = botShape = LID_ARCH; nextExpr = now + random(1000, 2400); }
   else if (eyeEvent == EV_SQUINT) { topTar = 52; botTar = 36; topShape = botShape = LID_ARCH; nextExpr = now + random(1200, 2400); }  // ~12% aperture slit
@@ -4260,13 +4262,13 @@ static void drawBloodshot(int cx, int cy, int R, uint8_t alpha, uint32_t seed) {
 
 // Look at my finger (finger_gaze.h). Called from the wander branch only, so the eye events and the
 // tap jitter keep priority; the carousel owns the finger while it is open.
-static FingerGaze gFingerGaze;
 static bool fingerGazeFollow(uint32_t now) {
   uint32_t snap = gTouchSnap;   // ONE read: down/x/y must come from the same sample
   bool down = touchSnapDown(snap) && !gCarouselOpen;
   switch (fingerGazeStep(gFingerGaze, down, touchSnapX(snap), touchSnapY(snap), now, curX, curY)) {
     case FG_FOLLOW:
       lastInteractionTime = now;   // bounded: fingerGazeStep lets go of a down bit held 30 s
+      if (fingerGazeHeldMs(gFingerGaze, now) >= PET_SOOTHE_MS) gTemper.soothe();   // petting calms a scared or annoyed eye
       return true;
     case FG_RELEASED:              // linger where the finger left, blink, then wander on
       tarX = curX; tarY = curY;
@@ -4280,6 +4282,7 @@ static bool fingerGazeFollow(uint32_t now) {
 
 void renderEye(int theme, uint32_t now) {
     eyeMood = resolveMood(eyeMoodBase, gTemper.state(now));    // scared/annoyed override the personality
+    if (fingerGazePetted(gFingerGaze, now)) eyeMood = MOOD_CHEERFUL;   // petted: cheerful while the finger stays
     static EyeMood shownMood = MOOD_COUNT;                       // one line per change: the panel cannot show
     if (eyeMood != shownMood) {                                 // 1 or 2 pokes; a log can (and an entry's personality, if new)
       Serial.printf("[eye] mood %s\n", moodName(eyeMood)); shownMood = eyeMood;

@@ -1,3 +1,4 @@
+#include <initializer_list>
 #include <unity.h>
 #include "../../eye_temper.h"
 
@@ -181,6 +182,47 @@ void test_millis_wrap() {
 void setUp() {}
 void tearDown() {}
 
+void test_soothe_ends_a_fright_and_forgives_it() {   // petting: no jumpiness left, so 2 shakes do not re-scare
+  T.reset(TEMPER_NORMAL);
+  for (uint32_t t : {0u, 400u, 800u}) T.hit(HIT_SHAKE, t);
+  TEST_ASSERT_EQUAL(TEMPER_SCARED, T.state(900));
+  TEST_ASSERT_EQUAL(TEMPER_NONE, T.state(9000));        // the fright ran out: jumpy for 30 s
+  T.hit(HIT_SHAKE, 10000); T.hit(HIT_SHAKE, 10400);     // jumpy: two shakes scare it again
+  TEST_ASSERT_EQUAL(TEMPER_SCARED, T.state(10500));
+  T.soothe();
+  TEST_ASSERT_EQUAL(TEMPER_NONE, T.state(10600));
+  T.hit(HIT_SHAKE, 12000); T.hit(HIT_SHAKE, 12400);     // soothed: no longer jumpy, two shakes do not scare
+  TEST_ASSERT_EQUAL(TEMPER_NONE, T.state(12500));
+}
+void test_soothe_ends_annoyance_without_the_eye_roll() {
+  T.reset(TEMPER_NORMAL);
+  for (uint32_t t : {0u, 2500u, 5000u}) T.hit(HIT_TAP, t);
+  TEST_ASSERT_EQUAL(TEMPER_ANNOYED, T.state(7100));
+  T.soothe();
+  TEST_ASSERT_EQUAL(TEMPER_NONE, T.state(7200));
+  TEST_ASSERT_FALSE(T.takeExitRoll());
+}
+void test_soothe_forgives_the_pokes_of_the_annoyed_spell() {   // pokes while annoyed stay in the memory
+  T.reset(TEMPER_NORMAL);
+  for (uint32_t t : {0u, 2500u, 5000u}) T.hit(HIT_TAP, t);
+  TEST_ASSERT_EQUAL(TEMPER_ANNOYED, T.state(7100));
+  T.hit(HIT_TAP, 7300); T.state(9400);                  // two more pokes while annoyed, both counted
+  T.hit(HIT_TAP, 9800); T.state(11900);
+  T.soothe();
+  T.hit(HIT_TAP, 13000);                                // one poke after: counts from zero, does not annoy
+  TEST_ASSERT_EQUAL(TEMPER_NONE, T.state(15200));
+}
+void test_soothe_drops_a_poke_still_open() {           // a poke just before the petting is forgiven too
+  T.reset(TEMPER_NORMAL);
+  for (uint32_t t : {0u, 2500u, 5000u}) T.hit(HIT_TAP, t);
+  TEST_ASSERT_EQUAL(TEMPER_ANNOYED, T.state(7100));
+  T.hit(HIT_TAP, 7300);                                 // its burst is still open...
+  T.soothe();                                           // ...when the petting starts
+  T.hit(HIT_TAP, 12000); T.state(14100);
+  T.hit(HIT_TAP, 14500);
+  TEST_ASSERT_EQUAL(TEMPER_NONE, T.state(16600));       // two pokes, not three
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_three_shakes_scare_normal);
@@ -201,6 +243,10 @@ int main() {
   RUN_TEST(test_window_expiry);
   RUN_TEST(test_poke_keeps_it_annoyed);
   RUN_TEST(test_reset_clears_everything);
+  RUN_TEST(test_soothe_ends_a_fright_and_forgives_it);
+  RUN_TEST(test_soothe_ends_annoyance_without_the_eye_roll);
+  RUN_TEST(test_soothe_forgives_the_pokes_of_the_annoyed_spell);
+  RUN_TEST(test_soothe_drops_a_poke_still_open);
   RUN_TEST(test_millis_wrap);
   return UNITY_END();
 }

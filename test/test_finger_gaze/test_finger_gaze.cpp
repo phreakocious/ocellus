@@ -63,6 +63,29 @@ void test_a_stuck_finger_lets_go_after_thirty_seconds() {
   TEST_ASSERT_EQUAL(FG_FOLLOW, fingerGazeStep(g, true, 200, 200, t + 300, cx, cy));   // a real touch after
 }
 
+void test_petting_starts_after_the_hold_and_ends_on_release() {
+  FingerGaze g; float cx = 120, cy = 120; uint32_t t = 0;
+  fingerGazeStep(g, true, 130, 110, t, cx, cy);
+  TEST_ASSERT_FALSE(fingerGazePetted(g, t + PET_HOLD_MS - 1));
+  hold(g, 140, 100, t, PET_HOLD_MS, 32, cx, cy);     // stroking: the point moves, the touch never lifts
+  TEST_ASSERT_TRUE(fingerGazePetted(g, t));
+  TEST_ASSERT_TRUE(fingerGazeHeldMs(g, t) >= PET_HOLD_MS);
+  fingerGazeStep(g, false, 0, 0, t + 32, cx, cy);
+  TEST_ASSERT_FALSE(fingerGazePetted(g, t + 64));
+  TEST_ASSERT_EQUAL_UINT32(0, fingerGazeHeldMs(g, t + 64));
+}
+void test_a_swipe_is_never_petting_and_a_rest_is() {   // absolute times: a swipe lasts well under 0.6 s
+  FingerGaze g; float cx = 120, cy = 120;
+  fingerGazeStep(g, true, 100, 120, 1000, cx, cy);
+  TEST_ASSERT_FALSE(fingerGazePetted(g, 1600));
+  TEST_ASSERT_TRUE(fingerGazePetted(g, 2500));
+}
+void test_a_stuck_bit_is_not_petting() {
+  FingerGaze g; float cx = 120, cy = 120; uint32_t t = 0;
+  hold(g, 200, 200, t, FINGER_GAZE_STUCK_MS + 200, 100, cx, cy);
+  TEST_ASSERT_FALSE(fingerGazePetted(g, t));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_gaze_settles_on_the_finger);
@@ -71,5 +94,8 @@ int main(int, char**) {
   RUN_TEST(test_same_time_same_place_at_any_frame_rate);
   RUN_TEST(test_release_is_reported_once);
   RUN_TEST(test_a_stuck_finger_lets_go_after_thirty_seconds);
+  RUN_TEST(test_petting_starts_after_the_hold_and_ends_on_release);
+  RUN_TEST(test_a_swipe_is_never_petting_and_a_rest_is);
+  RUN_TEST(test_a_stuck_bit_is_not_petting);
   return UNITY_END();
 }

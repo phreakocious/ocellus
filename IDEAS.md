@@ -54,7 +54,7 @@ Shake the unit, or tap the panel, and a d6 tumbles on green felt and lands (`dic
 To check on hardware: the render cost, and whether a shake reliably rolls it (the shake detector
 needs 4 alternating peaks within 700 ms).
 
-### 3. Look at my finger (eye modes)
+### 3. Look at my finger, and petting (eye modes)
 Rest a finger on the panel in any eye mode and the gaze follows it (`finger_gaze.h`,
 `test/test_finger_gaze`).
 - The gaze glides to the finger (about 0.2 s to settle, the same at any frame rate) and reaches only as
@@ -68,8 +68,11 @@ Rest a finger on the panel in any eye mode and the gaze follows it (`finger_gaze
   keep the unit awake.
 - Touch arrives already in screen space, so it works at either flip.
 
-Not built: petting. Hold the finger still and the lids half-close, feeding `eye_temper` as the
-opposite of a jostle.
+Petting. A finger held on the eye for 1.2 s, resting or stroking, makes it cheerful: the smile lids
+and a cheerful pupil. The log prints `[eye] mood cheerful`, so petting shows in a passive log. After
+2.5 s, petting calms a scared or annoyed eye at once, with no grumpy eye roll
+(`EyeTemper::soothe`). It also forgives the jostles the eye remembers, so the next single knock
+starts from calm. A tap or a swipe ends far short of 1.2 s and never counts.
 
 To check on hardware: all of it. A finger is the only test, and nobody here has one on a board.
 

@@ -64,6 +64,10 @@ public:
 
   bool takeExitRoll() { bool r = exitRoll_; exitRoll_ = false; return r; }   // true once per annoyed exit
 
+  // Petting (finger_gaze.h): ends a scared or annoyed spell at once, with no exit roll, and forgives
+  // the jostles it remembers, so the next single knock or shake starts from calm.
+  void soothe() { state_ = TEMPER_NONE; jumpy_ = false; burstOpen_ = false; n_ = head_ = 0; }
+
 private:
   struct Jostle { HitKind k; uint32_t t; };
   Jostle ring_[8] = {};                                       // the latest 8 counted jostles; thresholds are <= 3

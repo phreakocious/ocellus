@@ -9,6 +9,9 @@ constexpr float FINGER_GAZE_R = 85.0f;            // the wander's own reach (35.
 constexpr float FINGER_GAZE_TAU_S = 0.06f;        // smoothing: ~95% of the way in 0.18 s
 constexpr uint32_t FINGER_GAZE_STUCK_MS = 30000;  // a down bit held this long is a wedged bus, not a finger (see the carousel)
 
+constexpr uint32_t PET_HOLD_MS = 1200;            // a finger down this long, still or stroking, is petting
+constexpr uint32_t PET_SOOTHE_MS = 2500;          // and this long calms a scared or annoyed eye (EyeTemper::soothe)
+
 enum FingerGazeStep : uint8_t { FG_IDLE, FG_FOLLOW, FG_RELEASED };
 
 struct FingerGaze { bool active = false, stuck = false; uint32_t downMs = 0, lastMs = 0; };
@@ -35,3 +38,8 @@ inline FingerGazeStep fingerGazeStep(FingerGaze& g, bool down, int fx, int fy, u
   cy += (120.0f + ty - cy) * a;
   return FG_FOLLOW;
 }
+
+// How long the finger has been following; 0 when it is not. A swipe or a tap ends well short of
+// PET_HOLD_MS, so only a resting or stroking finger gets there.
+inline uint32_t fingerGazeHeldMs(const FingerGaze& g, uint32_t now) { return g.active ? now - g.downMs : 0; }
+inline bool fingerGazePetted(const FingerGaze& g, uint32_t now) { return fingerGazeHeldMs(g, now) >= PET_HOLD_MS; }
