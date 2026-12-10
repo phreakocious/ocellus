@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include "vga_font.h"
 
 namespace level {
@@ -94,28 +95,73 @@ inline void label(uint16_t* fb, int cx, int cy, const char* s, uint16_t c) {   /
   text(fb, x, y, s, 2, c);
 }
 
-// Draws every pixel of the frame (loop() skips its clear for this mode).
+inline int isqrtFloor(int v) {                     // largest h with h*h <= v (v >= 0)
+  int h = (int)sqrtf((float)v);
+  while (h > 0 && h * h > v) h--;
+  while ((h + 1) * (h + 1) <= v) h++;
+  return h;
+}
+
+inline void span(uint16_t* row, int a, int b, uint16_t c) { for (int x = a; x <= b; x++) row[x] = c; }
+
+constexpr int VR2 = VIAL_R * VIAL_R;
+constexpr int SHADE_K = 200 * 65536 / VR2;        // r2 -> shade step 0..199, a multiply instead of a divide
+inline uint16_t shade(const uint16_t* lut, int r2) { return lut[(r2 * SHADE_K) >> 16]; }
+
+// Draws every pixel of the frame (loop() skips its clear for this mode). Row spans, no per-pixel divide
+// or call: the per-pixel version cost 26 ms a frame on the S3 (fps 25, flush clock pinned at 240).
 inline void render(uint16_t* fb, const State& s, float gx, float gy, float gz, bool haveImu) {
   const float deg = s.edge ? fabsf(edgeDeg(gx, gy)) : tiltDeg(gx, gy, gz);
   const uint16_t mark = (haveImu && deg < LEVEL_DEG) ? LEVEL_GREEN : LEVEL_AMBER;
   float m = sqrtf(gx * gx + gy * gy);
   const float ux = m > 1e-4f ? gx / m : 0.0f, uy = m > 1e-4f ? gy / m : 1.0f;   // in-plane down
-  const int VR2 = VIAL_R * VIAL_R;
+  static uint16_t lut[201];                        // liquid shade by radius, centre to wall
+  if (!lut[0]) for (int t = 0; t <= 200; t++) lut[t] = mix(LIQ, LIQ_RIM, t);
+  const int AX_LO = 10 * 10, AX_HI = (VIAL_R - 4) * (VIAL_R - 4);   // the dim axes run between these r2
 
   for (int y = 0; y < RES; y++) {                  // vial, liquid, markings
-    int dy = y - CY;
+    const int dy = y - CY, dy2 = dy * dy;
     uint16_t* row = fb + y * RES;
-    for (int x = 0; x < RES; x++) {
-      int dx = x - CX, r2 = dx * dx + dy * dy;
-      if (r2 > VR2) { row[x] = BG; continue; }
-      uint16_t c = mix(LIQ, LIQ_RIM, r2 * 200 / VR2);
-      if (s.edge) {
-        float d = dx * ux + dy * uy;               // signed distance below the surface line
-        if (d < -1.0f) c = AIR;
-        else if (d < 1.0f) { row[x] = mark; continue; }
+    if (dy2 > VR2) { for (int x = 0; x < RES; x++) row[x] = BG; continue; }
+    const int half = isqrtFloor(VR2 - dy2), x0 = CX - half, x1 = CX + half;
+    for (int x = 0; x < x0; x++) row[x] = BG;
+    for (int x = x1 + 1; x < RES; x++) row[x] = BG;
+    int r2 = (x0 - CX) * (x0 - CX) + dy2;
+    for (int x = x0; x <= x1; x++) { row[x] = shade(lut, r2); r2 += 2 * (x - CX) + 1; }
+    if (s.edge) {                                  // air above the surface line, the line itself in mark
+      // d(x) = (x - CX) * ux + dy * uy is the signed distance below the line. It is linear in x, so the
+      // row splits into at most three spans: air (d < -1), the line (-1 <= d < 1), liquid.
+      const float c0 = dy * uy;
+      if (fabsf(ux) < 1e-6f) {
+        if (c0 < 1.0f) span(row, x0, x1, c0 < -1.0f ? AIR : mark);
+      } else {
+        const float xa = CX + (-1.0f - c0) / ux, xb = CX + (1.0f - c0) / ux;   // where d = -1 and d = 1
+        if (ux > 0) {
+          span(row, x0, std::min(x1, (int)ceilf(xa) - 1), AIR);
+          span(row, std::max(x0, (int)ceilf(xa)), std::min(x1, (int)ceilf(xb) - 1), mark);
+        } else {
+          span(row, std::max(x0, (int)floorf(xa) + 1), x1, AIR);
+          span(row, std::max(x0, (int)floorf(xb) + 1), std::min(x1, (int)floorf(xa)), mark);
+        }
       }
-      int a = markAt(dx, dy, r2, !s.edge);
-      row[x] = a ? mix(c, mark, a) : c;
+    }
+    if (dy == 0) {                                 // horizontal axis
+      for (int x = x0; x <= x1; x++) {
+        int q = (x - CX) * (x - CX);
+        if (q > AX_LO && q < AX_HI && row[x] != mark) row[x] = mix(row[x], mark, 70);
+      }
+    } else if (dy2 > AX_LO && dy2 < AX_HI && row[CX] != mark) {
+      row[CX] = mix(row[CX], mark, 70);            // vertical axis
+    }
+    if (!s.edge) for (int R : RINGS) {             // rings: the dx span where r2 is within R of R*R
+      int hi = R * R + R - dy2;
+      if (hi < 0) continue;
+      int lo = R * R - R - dy2, a = lo > 0 ? isqrtFloor(lo - 1) + 1 : 0, b = isqrtFloor(hi);
+      for (int dx = a; dx <= b; dx++) {
+        uint16_t c = mix(shade(lut, dx * dx + dy2), mark, 230);
+        row[CX + dx] = c;
+        row[CX - dx] = c;
+      }
     }
   }
 
@@ -129,12 +175,13 @@ inline void render(uint16_t* fb, const State& s, float gx, float gy, float gz, b
         if ((unsigned)x >= (unsigned)RES) continue;
         int dx = x - CX, dy = y - CY, r2 = dx * dx + dy * dy;
         if (r2 > VR2) continue;
-        float ex = x + 0.5f - bx, ey = y + 0.5f - by, d = sqrtf(ex * ex + ey * ey);
-        if (d > BUBBLE_R + 0.5f) continue;
+        float ex = x + 0.5f - bx, ey = y + 0.5f - by, d2 = ex * ex + ey * ey;   // squared: sqrt only on the edge
+        if (d2 > (BUBBLE_R + 0.5f) * (BUBBLE_R + 0.5f)) continue;
         float hx = ex + 7.0f, hy = ey + 7.0f;      // highlight up and left
-        uint16_t c = (hx * hx + hy * hy < 36.0f) ? HI : (d > BUBBLE_R - 2.5f ? RIM : BODY);
+        uint16_t c = (hx * hx + hy * hy < 36.0f) ? HI : (d2 > (BUBBLE_R - 2.5f) * (BUBBLE_R - 2.5f) ? RIM : BODY);
         uint16_t* p = fb + y * RES + x;
-        if (d > BUBBLE_R - 0.5f) c = mix(*p, c, (int)((BUBBLE_R + 0.5f - d) * 256.0f));   // 1 px soft edge
+        if (d2 > (BUBBLE_R - 0.5f) * (BUBBLE_R - 0.5f))   // 1 px soft edge
+          c = mix(*p, c, (int)((BUBBLE_R + 0.5f - sqrtf(d2)) * 256.0f));
         int a = markAt(dx, dy, r2, true);
         *p = a ? mix(c, mark, a * 3 / 4) : c;
       }

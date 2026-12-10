@@ -1,4 +1,5 @@
 #include <cmath>
+#include <cstdlib>
 #include <vector>
 #include <unity.h>
 #include "../../level.h"
@@ -98,6 +99,44 @@ void test_render_marks_level_in_green() {
   TEST_ASSERT_EQUAL_HEX16(mix(mix(LIQ, LIQ_RIM, 80 * 80 * 200 / (VIAL_R * VIAL_R)), LEVEL_GREEN, 230), fb[ring]);
 }
 
+// The row-span renderer against the plain per-pixel formula it replaced (the version that cost 26 ms
+// on the S3), away from the bubble and the label, pixel for pixel. The angles stay off exact quarter
+// turns: there the edge line lies exactly on d = +-1 at a pixel boundary, and either rounding is right.
+static uint16_t reference(int x, int y, bool edge, float ux, float uy, uint16_t mark) {
+  int dx = x - CX, dy = y - CY, r2 = dx * dx + dy * dy;
+  if (r2 > VIAL_R * VIAL_R) return BG;
+  uint16_t c = mix(LIQ, LIQ_RIM, r2 * 200 / (VIAL_R * VIAL_R));
+  if (edge) {
+    float d = dx * ux + dy * uy;
+    if (d < -1.0f) c = AIR;
+    else if (d < 1.0f) return mark;
+  }
+  if (!edge) for (int R : RINGS) if (r2 >= R * R - R && r2 <= R * R + R) return mix(c, mark, 230);
+  if ((dx == 0 || dy == 0) && r2 > 100 && r2 < (VIAL_R - 4) * (VIAL_R - 4)) return mix(c, mark, 70);
+  return c;
+}
+void test_render_matches_the_per_pixel_reference() {
+  std::vector<uint16_t> fb(RES * RES);
+  for (int view = 0; view < 2; view++)
+    for (int a = -173; a <= 180; a += 25) {
+      float r = a * D2R, gx, gy, gz;
+      if (view) { gx = sinf(r); gy = cosf(r); gz = 0.05f; } else { tilted(4, (float)a, gx, gy, gz); }
+      State s; s.edge = view;
+      render(fb.data(), s, gx, gy, gz, true);
+      float m = sqrtf(gx * gx + gy * gy), ux = gx / m, uy = gy / m;
+      int lx = view ? CX - (int)(52 * ux) : CX, ly = view ? CY - (int)(52 * uy) : CY + 68;
+      int bad = 0;
+      for (int y = 0; y < RES; y++)
+        for (int x = 0; x < RES; x++) {
+          if (!view && abs(x - CX) <= BUBBLE_R + 3 && abs(y - CY) <= BUBBLE_R + 3) continue;   // bubble (flat, at rest)
+          if (abs(x - lx) <= 48 && abs(y - ly) <= 20) continue;                         // label
+          uint16_t mark = (view && fabsf(edgeDeg(gx, gy)) < LEVEL_DEG) ? LEVEL_GREEN : LEVEL_AMBER;
+          if (fb[y * RES + x] != reference(x, y, view, ux, uy, mark)) bad++;
+        }
+      TEST_ASSERT_EQUAL_INT(0, bad);
+    }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_tilt_reads_degrees);
@@ -109,5 +148,6 @@ int main(int, char**) {
   RUN_TEST(test_edge_view_has_hysteresis);
   RUN_TEST(test_edge_angle_folds_onto_the_nearest_quarter_turn);
   RUN_TEST(test_render_marks_level_in_green);
+  RUN_TEST(test_render_matches_the_per_pixel_reference);
   return UNITY_END();
 }

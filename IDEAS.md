@@ -1,8 +1,8 @@
 # Ideas (branch `ideas`, local, not pushed)
 
-Each built idea is one commit, so you can take or drop it on its own. Each one has native tests, and
-each test failed under a one-line break of the code it guards. All five device envs build. **None has
-run on a board yet**: every bench board was in a watch or a soak while these were written.
+Each built idea lives in its own commits, named for it, so you can take or drop it on its own. Each
+one has native tests, and each test failed under a one-line break of the code it guards. All five
+device envs build. Only F ran anything: the other bench boards are in a watch.
 
 ## Built
 
@@ -28,7 +28,15 @@ To check on hardware:
   this.
 - Readout jitter. The readout uses the raw snapshot; the bubble is filtered. If the tenths flicker,
   low-pass the readout.
-- Render cost (`[prof]`). It touches every pixel once, plus a 44 px box for the bubble.
+
+Measured on F (a ship board standing on edge, so mostly the edge view):
+- The first cut drew pixel by pixel and cost **26 ms** a frame. That gave 25 fps, pinned the flush
+  clock at 240 MHz and lost the nap. Row spans, a shade table and the squared distance for the bubble
+  brought it to **5.1 ms** on edge. It now holds 31 fps with the flush clock at 80, and the frames are
+  pixel-identical to the first cut except for ties at exact quarter turns.
+- The flat view measured 6.1 ms in a timing build (rows 4.0, bubble 1.7, text 0.4), before the bubble
+  dropped its per-pixel square root. Not measured since, because F would have to lie flat.
+- A look at the panel is still needed: nothing here can see the screen.
 
 ## Proposed, not built
 
