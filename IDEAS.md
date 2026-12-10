@@ -54,20 +54,34 @@ Shake the unit, or tap the panel, and a d6 tumbles on green felt and lands (`dic
 To check on hardware: the render cost, and whether a shake reliably rolls it (the shake detector
 needs 4 alternating peaks within 700 ms).
 
+### 3. Look at my finger (eye modes)
+Rest a finger on the panel in any eye mode and the gaze follows it (`finger_gaze.h`,
+`test/test_finger_gaze`).
+- The gaze glides to the finger (about 0.2 s to settle, the same at any frame rate) and reaches only as
+  far as the eye's own wander does. Let go and the eye lingers where the finger left, blinks, and
+  wanders on.
+- It runs in the wander branch only, so the eye events and the tap jitter keep priority. A finger
+  also holds off new events while it is down.
+- The carousel owns the finger while it is open.
+- A finger-down bit held for 30 s counts as a wedged I2C bus, the case the carousel already guards
+  against. The eye takes its gaze back until the bit clears, so a stuck bit cannot hold the gaze or
+  keep the unit awake.
+- Touch arrives already in screen space, so it works at either flip.
+
+Not built: petting. Hold the finger still and the lids half-close, feeding `eye_temper` as the
+opposite of a jostle.
+
+To check on hardware: all of it. A finger is the only test, and nobody here has one on a board.
+
 ## Proposed, not built
 
-### 3. Firefly sync
+### 4. Firefly sync
 Units in radio range blink in unison. Each eye's blink becomes a pulse-coupled oscillator
 (Mirollo-Strogatz): when a unit hears a neighbour blink over ESP-NOW, it nudges its own blink phase
 forward. A shelf of units drifts into lockstep within a few minutes, and each still blinks on its own
 when alone. The cost: the radio must listen, which stops the frame-gap nap. So make it USB-only or a
 config toggle, off by default. Testing it needs two free boards. A native simulation can test that
 the phases converge.
-
-### 4. Look at my finger
-On an eye mode, touch the panel and the gaze follows the finger. Hold it still and the lids
-half-close (being petted, which feeds `eye_temper` as the opposite of a jostle). Let go and the eye
-glances back to centre. Touch already arrives in screen space (`touchNormalize`).
 
 ### 5. Pick up to wake
 Use the QMI8658's wake-on-motion as a deep-sleep wake source: pick the unit up and the eye opens. Two

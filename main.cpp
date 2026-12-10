@@ -42,6 +42,7 @@
 #include "nfo_crawl.h"   // pulls in nfo.h
 #include "level.h"
 #include "dice.h"
+#include "finger_gaze.h"
 #if OCELLUS_AUDIO
 #include <WiFi.h>
 #include <esp_now.h>
@@ -4257,6 +4258,26 @@ static void drawBloodshot(int cx, int cy, int R, uint8_t alpha, uint32_t seed) {
   }
 }
 
+// Look at my finger (finger_gaze.h). Called from the wander branch only, so the eye events and the
+// tap jitter keep priority; the carousel owns the finger while it is open.
+static FingerGaze gFingerGaze;
+static bool fingerGazeFollow(uint32_t now) {
+  uint32_t snap = gTouchSnap;   // ONE read: down/x/y must come from the same sample
+  bool down = touchSnapDown(snap) && !gCarouselOpen;
+  switch (fingerGazeStep(gFingerGaze, down, touchSnapX(snap), touchSnapY(snap), now, curX, curY)) {
+    case FG_FOLLOW:
+      lastInteractionTime = now;   // bounded: fingerGazeStep lets go of a down bit held 30 s
+      return true;
+    case FG_RELEASED:              // linger where the finger left, blink, then wander on
+      tarX = curX; tarY = curY;
+      eyeState = PAUSING; pauseStartTime = now; stateEndTime = now + 700;
+      eyeBlinkRequest = true;
+      return true;
+    default:
+      return false;
+  }
+}
+
 void renderEye(int theme, uint32_t now) {
     eyeMood = resolveMood(eyeMoodBase, gTemper.state(now));    // scared/annoyed override the personality
     static EyeMood shownMood = MOOD_COUNT;                       // one line per change: the panel cannot show
@@ -4312,6 +4333,7 @@ void renderEye(int theme, uint32_t now) {
       else               { curY = 150 - (int)((t - (MICRO_MS - 500)) * 30 / 500); curX = 120; }  // wake: rise to center
     }
     else if (isJittering) { if ((int32_t)(now - jitterEndTime) > 0) isJittering = false; else { curX = 120 + random(-40, 40); curY = 120 + random(-40, 40); } }
+    else if (fingerGazeFollow(now)) { /* the gaze is on the finger */ }
     else {
       if (eyeState == MOVING) {
         float dx = tarX - curX, dy = tarY - curY, dist = sqrt(dx*dx + dy*dy);
