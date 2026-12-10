@@ -240,12 +240,14 @@ void test_registry_is_self_consistent() {
 void test_greetz_id_is_reachable() {
   TEST_ASSERT_EQUAL_UINT8(47, GREETZ_ID);
   TEST_ASSERT_TRUE(isPlayableId(GREETZ_ID));
-  // Greetz is no longer the last id -- Level (56) is, after the ported lab effects (49..55). ANIM_COUNT tracks whatever is.
-  TEST_ASSERT_EQUAL_INT(LEVEL_ID + 1, ANIM_COUNT);
+  // Greetz is no longer the last id -- Dice (57) is, after the lab effects (49..55) and Level (56). ANIM_COUNT tracks whatever is.
+  TEST_ASSERT_EQUAL_INT(DICE_ID + 1, ANIM_COUNT);
+  TEST_ASSERT_EQUAL_INT(LEVEL_ID + 1, DICE_ID);
   TEST_ASSERT_EQUAL_INT(LEVEL_ID, ATLAS_END);                    // Level sits right after the lab block
   TEST_ASSERT_TRUE(isPlayableId(GIF_ID));
   TEST_ASSERT_TRUE(isPlayableId(ATLAS_BASE + ATLAS_COUNT - 1));  // 55 = Fermat Spiral
-  TEST_ASSERT_TRUE(isPlayableId(LEVEL_ID));                      // 56 = Level, the new last playable
+  TEST_ASSERT_TRUE(isPlayableId(LEVEL_ID));                      // 56 = Level
+  TEST_ASSERT_TRUE(isPlayableId(DICE_ID));                       // 57 = Dice, the new last playable
   // ids already in the field must not have moved
   TEST_ASSERT_EQUAL_UINT8(38, AUDIO_BASE);
   TEST_ASSERT_EQUAL_UINT8(42, DEBUG_ID);

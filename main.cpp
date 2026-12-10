@@ -41,6 +41,7 @@
 #include "vga_draw.h"
 #include "nfo_crawl.h"   // pulls in nfo.h
 #include "level.h"
+#include "dice.h"
 #if OCELLUS_AUDIO
 #include <WiFi.h>
 #include <esp_now.h>
@@ -70,6 +71,8 @@ static int gBatSimMv = 0;              // {"cmd":"batsim","mv":N} override for b
 void renderSlideshow(uint32_t now);
 static void greetzOnEnter();           // defined near renderGreetz; onAnimEnter calls it on entry
 static void levelOnEnter();            // defined near renderLevel; onAnimEnter calls it on entry
+static void diceOnEnter();             // defined near renderDice; onAnimEnter calls it on entry
+extern volatile bool gDiceRollReq;     // defined with the other cross-task flags; the bench `roll` command sets it
 static void gifRelease();              // defined near renderGif; onAnimEnter frees the decoder on exit
 static void carouselOverlay();          // defined above loop(); draws the carousel name strip
 static void profDump();                 // defined beside profTick; {"cmd":"prof"} dumps the per-id table
@@ -135,7 +138,8 @@ volatile bool gSlideUploading = false;   // true while a slide upload is mid-fli
 volatile bool gSlidesDirty = true;       // set when slide set changes; renderSlideshow re-scans (Task 6)
 static bool gFbUnchanged = false;        // renderer proved this frame wrote nothing (slideshow dwell/fade,
                                          // GIF frame not due, QR already painted) -> loop skips the ~14ms flush
-static bool gQrDirty = true;             // QR must repaint: mode entry, any config `set`, rotation change, splash
+static bool gStaticDirty = true;         // a static-frame mode (QR, Dice at rest) must repaint: mode entry, any config
+                                         // `set`, rotation change, splash. Only the current mode's renderer reads it.
 static uint32_t gSlideRxMs = 0;          // last slide-command timestamp (upload watchdog)
 // GIF player (id GIF_ID). Same shape as the slide plumbing above, with one difference that drives
 // everything: clips are keyed by NAME, not index, because `flash.py --gifs SET` writes a whole set
@@ -226,6 +230,7 @@ void pollConfigSerial() {
       }
       if (g_rxbuf.find("\"cmd\":\"eyemood\"") != std::string::npos) { benchEyeMood(g_rxbuf); g_rxbuf.clear(); continue; }   // {"cmd":"eyemood","m":"shy"}
       if (g_rxbuf.find("\"cmd\":\"jostle\"") != std::string::npos) { benchJostle(g_rxbuf); g_rxbuf.clear(); continue; }    // {"cmd":"jostle","kind":"shake|poke"}
+      if (g_rxbuf.find("\"cmd\":\"roll\"") != std::string::npos) { gDiceRollReq = true; Serial.println("{\"type\":\"roll\"}"); g_rxbuf.clear(); continue; }   // {"cmd":"roll"}: bench roll for Dice (id 57); other modes ignore it
       if (g_rxbuf.find("\"cmd\":\"bat\"") != std::string::npos) {   // {"cmd":"bat"} -> battery millivolts; closing quote keeps it from matching inside "cmd":"batsim"/"batlog"
         Serial.printf("{\"type\":\"bat\",\"mv\":%d,\"ema\":%d,\"prev\":%d,\"usb\":%s,\"chg\":%s}\n",
                       readBatteryMv(), gBatt.emaMv(), gBatt.prevSampleMv(),
@@ -302,7 +307,7 @@ void pollConfigSerial() {
       }
       // Even a corrupted set line usually keeps its head intact (drops hit the tail), so the
       // window opens for the retry too -- which is the attempt the hold exists to protect.
-      if (g_rxbuf.find("\"set\"") != std::string::npos) { gCfgSetMs = millis(); gQrDirty = true; }   // any set may have replaced qrBits
+      if (g_rxbuf.find("\"set\"") != std::string::npos) { gCfgSetMs = millis(); gStaticDirty = true; }   // any set may have replaced qrBits
       bool changed = false; int animSel = -1;
       std::string resp = handleLine(g_rxbuf, gConfig, changed, &animSel, saveConfig);
       if (changed) applyConfig();   // persist happens inside handleLine so a failed NVS write answers err, not a clean echo
@@ -426,7 +431,7 @@ uint8_t gAppliedRot = 0;
 // Every setRotation goes through here. Screens that lock an orientation (the debug screens, Fluid) are
 // asking for one relative to the mount, not to the panel's native axes -- so the offset has to be added
 // at every site, not just in applyConfig().
-static inline void setPanelRotation(uint8_t r) { if (r != gAppliedRot) gQrDirty = true; gAppliedRot = r; gfx->setRotation((r + kBaseRotation) & 3); }
+static inline void setPanelRotation(uint8_t r) { if (r != gAppliedRot) gStaticDirty = true; gAppliedRot = r; gfx->setRotation((r + kBaseRotation) & 3); }
 
 // --- RTC MEMORY & MODES ---
 RTC_DATA_ATTR uint8_t currentAnimId = 0;   // flat registry id 0-55 (holes at 42-44); RTC so `resume` survives deep-sleep
@@ -512,6 +517,7 @@ volatile uint32_t g_touchTapCount = 0;   // touch taps in eye modes; loop() feed
 EyeTemper gTemper;                   // the eye's memory of being jostled (eye_temper.h); loop() only
 volatile bool     g_shakeReq = false;
 volatile uint32_t g_disturbGen = 0;
+volatile bool     gDiceRollReq = false;   // a touch tap in Dice (set in sensorReadTask, flag-only; renderDice rolls)
 // TEMP INSTRUMENTATION -- REVERT ME: why do side taps appear to do nothing?
 volatile int8_t  g_dbgTapDx = 0, g_dbgTapDy = 0;   // last TapDir applyEyeTap computed
 volatile int16_t g_dbgTapTarX = -1, g_dbgTapTarY = -1;  // the target it set
@@ -1113,7 +1119,7 @@ static bool animWantsFlip(uint8_t id) {
 // Re-init per-animation state when an animation becomes active.
 void onAnimEnter(uint8_t id) {
   clipHoldClear();   // a hold must never outlive its mode (esp. the global auto-cycle gate)
-  gQrDirty = true;   // any mode entry invalidates the QR flush skip (the FB holds the prior mode's pixels)
+  gStaticDirty = true;   // any mode entry invalidates a static-frame skip (the FB holds the prior mode's pixels)
   ensureRadio(isAudioMode(id));
   // NO imuGyroEnable() here: onAnimEnter runs in loop(), and that call writes CTRL7 over I2C --
   // a second task on the bus, which is the panic this whole snapshot scheme exists to remove.
@@ -1130,6 +1136,7 @@ void onAnimEnter(uint8_t id) {
   if (id == PIPES_ID) g_pipesReset = true;                                // clear stale frame from the prior effect
   if (id == FLUID_ID) resetFluid();                                       // fresh liquid on entry
   if (id == LEVEL_ID) levelOnEnter();                                     // bubble starts centred and floats to its rest
+  if (id == DICE_ID) diceOnEnter();                                       // a shake or tap from before entry does not roll
   if (id == TREATCAT_ID) treatcatOnEnter();   // drop a stale tap + any in-progress fortune (keeps the endless treat count)
   if (id == GREETZ_ID) greetzOnEnter();       // fresh shuffle + offset on every entry
 #if OCELLUS_AUDIO
@@ -1329,6 +1336,7 @@ void sensorReadTask(void *pvParameters) {
           gTreatTap = (1u << 31) | ((uint32_t)tx << 12) | (uint32_t)ty;
         } else if (currentAnimId < EYE_COUNT) { isJittering = true; jitterEndTime = millis() + 500; g_touchTapCount++; }
         else if (currentAnimId == GIF_ID || currentAnimId == SLIDESHOW_ID) gClipNextReq = true;  // flag-only; loop() advances
+        else if (currentAnimId == DICE_ID) gDiceRollReq = true;                                  // flag-only; renderDice rolls
         break;
       case TOUCH_SWIPE_DOWN:
         // Mode-scoped: only these two modes claim swipe-down, so the gesture stays free for the
@@ -1481,7 +1489,7 @@ void multiClick() {
                   : (base == TREATCAT_ID) ? GREETZ_ID                   // 46 -> 47
                   : (base == GREETZ_ID) ? GIF_ID                        // 47 -> 48
                   : (base == GIF_ID) ? ATLAS_BASE                       // 48 -> 49 (first ported effect)
-                  : (base >= ATLAS_BASE) ? (base + 1 < ANIM_COUNT ? (uint8_t)(base + 1) : EYE_COUNT)  // 49..55 -> +1; 56 (Level) wraps to Matrix
+                  : (base >= ATLAS_BASE) ? (base + 1 < ANIM_COUNT ? (uint8_t)(base + 1) : EYE_COUNT)  // 49..56 -> +1; 57 (Dice) wraps to Matrix
                   : (uint8_t)(EYE_COUNT + ((base - EYE_COUNT + 1) % EFFECT_COUNT));
   }
 }
@@ -2403,8 +2411,8 @@ void renderSlideshow(uint32_t now) {
 // zone 2 modules (bump toward 4 if scanning proves flaky). Static frame; loop()'s fillScreen(BLACK)
 // leaves everything outside the white field dark.
 void renderQR() {
-  if (!gQrDirty) { gFbUnchanged = true; return; }   // static frame: repaint only on entry / set / rotation / splash
-  gQrDirty = false;
+  if (!gStaticDirty) { gFbUnchanged = true; return; }   // static frame: repaint only on entry / set / rotation / splash
+  gStaticDirty = false;
   canvas->fillScreen(BLACK);   // owns its clear (QR_ID is in loop()'s no-clear list so the skip path holds the frame)
   int size = gConfig.qrSize;
   bool ok = size >= 21 && (int)gConfig.qrBits.size() >= ((size * size + 7) / 8) * 2;  // codec clamps size; short bits = truncated save
@@ -4702,6 +4710,28 @@ void renderLevel(uint32_t now) {
   level::render(canvas->getFramebuffer(), gLevel, gx, gy, gz, have);
 }
 
+// --- Dice (registry id 57 = DICE_ID) ---------------------------------------------------------------------
+// A d6, logic and drawing in dice.h. A shake reaches it as g_disturbGen (like Boids and Starfield), a
+// touch tap as gDiceRollReq. The face comes from esp_random(), never from the motion.
+// At rest the frame is static, so it is drawn once and then held like QR's (gStaticDirty, gFbUnchanged).
+static dice::State gDice;
+static uint32_t gDiceLastMs = 0, gDiceGen = 0;
+static bool gDiceWasRolling = false;
+static void diceOnEnter() { gDiceLastMs = 0; gDiceGen = g_disturbGen; gDiceRollReq = false; }
+void renderDice(uint32_t now) {
+  if (gDiceGen != g_disturbGen || gDiceRollReq) {
+    gDiceGen = g_disturbGen; gDiceRollReq = false;
+    dice::roll(gDice, esp_random(), esp_random());
+  }
+  float dt = gDiceLastMs ? (float)(now - gDiceLastMs) * 0.001f : 0.0f;
+  gDiceLastMs = now;
+  dice::step(gDice, dt);
+  bool rolling = dice::rolling(gDice);
+  if (!rolling && !gDiceWasRolling && !gStaticDirty) { gFbUnchanged = true; return; }   // the rest frame is already drawn
+  gStaticDirty = false; gDiceWasRolling = rolling;
+  dice::render(canvas->getFramebuffer(), gDice);
+}
+
 // --- Sensor debug (registry id 42 = DEBUG_ID) ------------------------------------------------------------
 // Dev screen: raw accel/gyro/battery/touch + an arrow pointing where the fluid computes "down".
 // Reach it with `flash.py s3-touch --anim 42` (or {"cmd":"anim","id":42}); it's not in the button cycle.
@@ -5710,7 +5740,7 @@ void loop() {
       if (gCarouselOpen) { carouselBandFree(); gCarouselOpen = false; }
       // gGifsDirty too: GIF disposal frames composite over the prior frame, so a mid-clip splash
       // otherwise leaves them painting over black until the clip loops (dirty closes/reopens it).
-      batterySplash(); gSlidesDirty = true; gQrDirty = true; gGifsDirty = true;
+      batterySplash(); gSlidesDirty = true; gStaticDirty = true; gGifsDirty = true;
     }
   }
 
@@ -5931,12 +5961,12 @@ void loop() {
   if (gCarouselOpen) carouselBandRestore();   // undo last frame's strip BEFORE the renderer runs
 #endif
   if (id == PIPES_ID || id == SLIDESHOW_ID || id == BOIDS_ID || id == SWIRL_ID || id == TREATCAT_ID ||
-      id == GIF_ID || id == QR_ID || (id >= ATLAS_BASE && id < ATLAS_END) || id == LEVEL_ID) {
+      id == GIF_ID || id == QR_ID || (id >= ATLAS_BASE && id < ATLAS_END) || id == LEVEL_ID || id == DICE_ID) {
     // no clear: pipes accumulate; slideshow keeps its blitted slide resident (loaded on change
     // only); boids fades its own trail (fadeFrame) instead of hard-clearing; swirl's upscale
     // writes every pixel; the GIF player needs frame persistence for disposal modes; QR clears
     // itself on repaint and holds the frame otherwise (flush skip); the atlas
-    // effects self-cover (blitUp writes every pixel; the draw effects fillScreen their own bg); Level writes every pixel
+    // effects self-cover (blitUp writes every pixel; the draw effects fillScreen their own bg); Level and Dice write every pixel
   } else {
     canvas->fillScreen(BLACK);
   }
@@ -5950,6 +5980,7 @@ void loop() {
   else if (id == GIF_ID)                  renderGif(now);           // id 48: animated GIFs off LittleFS
   else if (id >= ATLAS_BASE && id < ATLAS_END) renderAtlas(id - ATLAS_BASE, now);   // ids 49..55: ported lab effects (before the AUDIO_BASE catch-all)
   else if (id == LEVEL_ID)                renderLevel(now);         // id 56: spirit level
+  else if (id == DICE_ID)                 renderDice(now);          // id 57: shake or tap to roll
   else if (id == DEBUG_ID)                renderSensorDebug(now);   // id 42: dev sensor screen
 #if OCELLUS_AUDIO
   else if (id == AUDIO_DEBUG_ID)          renderAudioDebug(now);    // id 43: dev ESP-NOW/audio telemetry

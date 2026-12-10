@@ -38,9 +38,25 @@ Measured on F (a ship board standing on edge, so mostly the edge view):
   dropped its per-pixel square root. Not measured since, because F would have to lie flat.
 - A look at the panel is still needed: nothing here can see the screen.
 
+### 2. Dice (id 57)
+Shake the unit, or tap the panel, and a d6 tumbles on green felt and lands (`dice.h`, `test/test_dice`).
+- The face comes from `esp_random()`, never from the motion. The motion only starts the roll.
+- A roll lasts 1.4 s of wall clock, 6 to 10 quarter turns with an ease-out. The die changes face at
+  each quarter turn and shows its result one quarter turn early, so it settles onto the result instead
+  of changing face at rest. It always lands square to the screen, even when re-rolled mid-tumble.
+- It hops three times as it rolls: it grows a little and its shadow drifts away from it.
+- The 1 is a larger red pip. The bevel and pips are anti-aliased (four sub-rows per row on the outline).
+- "shake or tap" shows until the first roll after boot.
+- A shake arrives the way it does for Boids and Starfield (`g_disturbGen`). A touch tap sets a flag in
+  the touch handler. A knock on the case (the IMU tap engine) does NOT roll it: idle boards log about
+  one stray knock every 4 min, and a die that re-rolls itself would read as broken.
+
+To check on hardware: the render cost, and whether a shake reliably rolls it (the shake detector
+needs 4 alternating peaks within 700 ms).
+
 ## Proposed, not built
 
-### 2. Firefly sync
+### 3. Firefly sync
 Units in radio range blink in unison. Each eye's blink becomes a pulse-coupled oscillator
 (Mirollo-Strogatz): when a unit hears a neighbour blink over ESP-NOW, it nudges its own blink phase
 forward. A shelf of units drifts into lockstep within a few minutes, and each still blinks on its own
@@ -48,14 +64,10 @@ when alone. The cost: the radio must listen, which stops the frame-gap nap. So m
 config toggle, off by default. Testing it needs two free boards. A native simulation can test that
 the phases converge.
 
-### 3. Look at my finger
+### 4. Look at my finger
 On an eye mode, touch the panel and the gaze follows the finger. Hold it still and the lids
 half-close (being petted, which feeds `eye_temper` as the opposite of a jostle). Let go and the eye
 glances back to centre. Touch already arrives in screen space (`touchNormalize`).
-
-### 4. Shake to roll
-A dice mode. Shake the unit and the die tumbles, slows and lands, on a d6 face (pips) or a d20 number.
-It reuses the existing shake detection. The result comes from `esp_random()`, never from the motion.
 
 ### 5. Pick up to wake
 Use the QMI8658's wake-on-motion as a deep-sleep wake source: pick the unit up and the eye opens. Two
