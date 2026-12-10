@@ -1,0 +1,63 @@
+# Ideas (branch `ideas`, local, not pushed)
+
+Each built idea is one commit, so you can take or drop it on its own. Each one has native tests, and
+each test failed under a one-line break of the code it guards. All five device envs build. **None has
+run on a board yet**: every bench board was in a watch or a soak while these were written.
+
+## Built
+
+### 1. Level (id 56)
+A spirit level on the round panel (`level.h`, `test/test_level`).
+- **Flat:** a bubble floats uphill over rings at 1, 2, 5 and 10 degrees (8 px per degree). Past ~11
+  degrees it rests against the wall. The readout is the tilt in degrees.
+- **On edge:** the liquid's surface becomes a horizon line. The readout is the angle off the nearest
+  quarter turn, so the board reads 0 upright, sideways or upside down. Hysteresis on |gz| (0.45/0.55 g)
+  stops the two views from flickering.
+- Inside 0.5 degrees the markings and the readout turn green.
+- The bubble moves on a critically damped spring. It glides to rest in about 0.6 s with no overshoot,
+  and the motion is the same at any frame rate.
+- It draws straight into the framebuffer (no GFX calls). Rotation is locked to 0 on entry, like Fluid.
+  With no IMU it shows a centred bubble and "no IMU".
+
+To check on hardware:
+- Axis signs. The bubble must go to the HIGH side. `screenGravity` is the same mapping Fluid uses, but
+  nothing has yet tested the `az` sign or the bubble direction on a real board.
+- Accel offset. The QMI8658 reads a few mg off zero per chip (the gyro has the same problem, see
+  `GyroBiasCal`). One degree is ~17 mg, so a unit may never read 0.0 on a level table. Idea 6 fixes
+  this.
+- Readout jitter. The readout uses the raw snapshot; the bubble is filtered. If the tenths flicker,
+  low-pass the readout.
+- Render cost (`[prof]`). It touches every pixel once, plus a 44 px box for the bubble.
+
+## Proposed, not built
+
+### 2. Firefly sync
+Units in radio range blink in unison. Each eye's blink becomes a pulse-coupled oscillator
+(Mirollo-Strogatz): when a unit hears a neighbour blink over ESP-NOW, it nudges its own blink phase
+forward. A shelf of units drifts into lockstep within a few minutes, and each still blinks on its own
+when alone. The cost: the radio must listen, which stops the frame-gap nap. So make it USB-only or a
+config toggle, off by default. Testing it needs two free boards. A native simulation can test that
+the phases converge.
+
+### 3. Look at my finger
+On an eye mode, touch the panel and the gaze follows the finger. Hold it still and the lids
+half-close (being petted, which feeds `eye_temper` as the opposite of a jostle). Let go and the eye
+glances back to centre. Touch already arrives in screen space (`touchNormalize`).
+
+### 4. Shake to roll
+A dice mode. Shake the unit and the die tumbles, slows and lands, on a d6 face (pips) or a d20 number.
+It reuses the existing shake detection. The result comes from `esp_random()`, never from the motion.
+
+### 5. Pick up to wake
+Use the QMI8658's wake-on-motion as a deep-sleep wake source: pick the unit up and the eye opens. Two
+risks:
+- Deep-sleep wake sources are sticky. `ext1` also turns off the pull-ups on the pins it is given (see
+  the CLAUDE.md gotchas).
+- It conflicts with `imu-poweroff`, which turns the IMU off in deep sleep for power.
+
+The cost in sleep current decides between the two.
+
+### 6. Level zero
+Calibrate the level on a known-flat surface: tap to zero, and keep the per-chip accel offset in NVS.
+Then flip the unit 180 degrees on the same spot and average the two readings. That cancels the
+surface's own tilt as well as the chip's offset.
