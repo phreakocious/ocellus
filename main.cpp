@@ -378,6 +378,8 @@ Arduino_Canvas *canvas = new InternalCanvas(SCREEN_RES, SCREEN_RES, gfx);
 // --- POWER CONFIG ---
 volatile unsigned long lastInteractionTime = 0;
 volatile bool gPowerOffReq = false;   // button long-press latches this; loop() calls powerOff() (flag-only, see powerOff())
+volatile bool gSensorParkReq = false;   // powerOff() -> sensorReadTask: power the IMU down, then no more I2C
+volatile int8_t gSensorParked = -1;     // -1 until the task parks, then imuPowerDown()'s result
 OneButton button(BUTTON_PIN, true);
 
 // Light sleep masks GPIO interrupts, so the S3-Zero's encoder would lose any detent turned during the
@@ -1259,6 +1261,7 @@ void buttonReadTask(void *pvParameters) {
 void sensorReadTask(void *pvParameters) {
   i2cClaim();   // from here on any other task's Wire call asserts (imu.h)
   while (true) {
+    if (gSensorParkReq) { gSensorParked = imuPowerDown(); vTaskSuspend(nullptr); }   // powerOff(): the bus's last transaction
     TouchGesture tg = touchPoll();             // Waveshare touch; TOUCH_NONE when touchPresent is false
     // Motion gestures: sample every other tick (~20ms, 50Hz -- the task's own tick is 10ms, see
     // vTaskDelay below). One extra I2C read, ~320us, ~3% of a tick.
@@ -1387,6 +1390,13 @@ void powerOff() {
   gfx->displayOff(); backlightSet(0);
   while (digitalRead(BUTTON_PIN) == LOW) { delay(10); }
   delay(100);
+#if defined(BOARD_WAVESHARE_128)
+  // The IMU would run through deep sleep (imuPowerDown()). Only its owner task may write it, so ask
+  // and wait; 1500 ms covers a stall that falls to the 1000-tick floor.
+  gSensorParkReq = true;
+  for (uint32_t t0 = millis(); gSensorParked < 0 && millis() - t0 < 1500; ) delay(5);
+  Serial.printf("[sleep] imu off=%d\n", (int)gSensorParked); Serial.flush();
+#endif
 #if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32
   // S3/classic have RTC IO: wake on the button pin going LOW, holding it high in the RTC domain.
   rtc_gpio_pullup_en((gpio_num_t)BUTTON_PIN);

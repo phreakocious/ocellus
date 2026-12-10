@@ -69,6 +69,7 @@ bool imuBegin();                        // true if QMI8658 found + accel/gyro co
 bool imuReadAccel(int16_t* ax, int16_t* ay, int16_t* az);   // SENSOR TASK ONLY (I2C). raw signed counts, little-endian
 bool imuReadGyro(int16_t* gx, int16_t* gy, int16_t* gz);   // SENSOR TASK ONLY (I2C). signed counts, ZERO-RATE CORRECTED
 void imuGyroEnable(bool on);            // SENSOR TASK ONLY (I2C). gyro draws ~1mA; sensorReadTask turns it on (animWantsGyro) only for modes that read it
+bool imuPowerDown();                    // SENSOR TASK ONLY (I2C). Accel and gyro off for deep sleep; true if read back. imuBegin()'s soft reset undoes it
 
 // The zero-rate offset subtracted from every gyro sample above, in raw counts (64 LSB/dps). Per
 // chip, re-measured from each rest window while the gyro is on -- so at rest the corrected rate

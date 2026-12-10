@@ -129,6 +129,17 @@ void imuGyroEnable(bool on) {
   // so a re-entered mode starts corrected and the fresh window only refines it.
 }
 
+// The IMU's supply is not switched, so it runs through deep sleep unless told otherwise: accel-only at
+// 250 Hz is 142 uA typ, the gyro ~650 more (datasheet Rev A Tables 15-16). Sensors off is 15 uA typ.
+// NOT the 6 uA Power-Down (CTRL1 sensorDisable): measured 2026-12-09, the chip then ignores imuBegin()'s
+// soft reset after the wake (CTRL1 kept 0x41 across it) and the gyro read full-scale garbage for that
+// whole session, so no bias window passed. The next EN reset recovered it.
+bool imuPowerDown() {
+  if (!imuPresent) return false;
+  wr(0x08, 0x00);   // CTRL7 aEN=gEN=0; imuBegin()'s soft reset is the way back
+  return rd(0x08) == 0x00;
+}
+
 bool imuReadGyro(int16_t* gx, int16_t* gy, int16_t* gz) {
   if (!imuPresent) return false;
   i2cAssertOwner(); i2cArmTimeout();
