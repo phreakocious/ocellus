@@ -848,7 +848,7 @@ static void moodGazeBias(float& tx, float& ty) {
 }
 
 static void finishEyeEvent(uint32_t now, uint32_t dwellMs) {
-  eyeEvent = EV_NONE;
+  eyeEvent = EV_NONE; gazePeek = false;   // an event cut the move short: its peek target is stale
   eyeState = PAUSING;
   stateEndTime = now + dwellMs;
   pauseStartTime = now;
@@ -996,7 +996,7 @@ static void resetEyePersonality(uint8_t theme) {
   uint32_t now = millis();
   eyeMoodBase = pickEyeMood(theme); eyeMood = eyeMoodBase;
   gTemper.reset(temperamentOf(eyeMoodBase));   // a fresh eye mode starts calm, whatever happened before
-  eyeEvent = EV_NONE; sideEye = false; eyeBlinkRequest = false;
+  eyeEvent = EV_NONE; sideEye = false; eyeBlinkRequest = false; gazePeek = false;   // a peek cut short must not hold the next landing
   isJittering = false;   // a jitter cut short by leaving the mode must not resume against a stale jitterEndTime
   pauseStartTime = now; stateEndTime = now + 500;
   nextEventOk = now + random(14000, 30000);
@@ -4252,7 +4252,9 @@ void renderEye(int theme, uint32_t now) {
     if (eyeMood != shownMood) {                                 // 1 or 2 pokes; a log can (and an entry's personality, if new)
       Serial.printf("[eye] mood %s\n", moodName(eyeMood)); shownMood = eyeMood;
     }
-    if (gTemper.takeExitRoll() && eyeEvent == EV_NONE) { eyeEvent = EV_ROLL; eventStart = now; }   // annoyed, then "fine, whatever"
+    if (gTemper.takeExitRoll() && eyeEvent == EV_NONE) {         // annoyed, then "fine, whatever"
+      eyeEvent = EV_ROLL; eventStart = now; nextEventOk = now + moodEventCooldownMs();   // as any event: no fidget 400 ms after it
+    }
     if (eyeEvent == EV_ROLL) {                                   // scripted: iris/pupil roll in place (ball + lids stay put)
       if (now - eventStart >= ROLL_MS) { curX = curY = 120; finishEyeEvent(now, 400); }
       curX = curY = 120;                                          // hold the eyeball centered; orbit is applied below
