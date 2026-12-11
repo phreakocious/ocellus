@@ -49,7 +49,7 @@ inline void step(State& s, float gy, float dt, uint32_t now) {
   if (fabsf(gy) >= UPRIGHT_G) s.down = gy > 0 ? 1 : -1;
   float up = upperShare(s);
   s.flowing = fabsf(gy) >= UPRIGHT_G && up > 0.0f;
-  if (s.done && now - s.doneMs >= DONE_SHOW_MS) s.done = false;
+  if (s.done && (s.flowing || now - s.doneMs >= DONE_SHOW_MS)) s.done = false;   // turned straight back over: running again
   if (!s.flowing || !(dt > 0.0f)) return;
   up = std::max(0.0f, up - std::min(dt, 0.5f) / DURATIONS_S[s.dur]);
   s.u = s.down > 0 ? up : 1.0f - up;

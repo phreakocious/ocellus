@@ -39,6 +39,18 @@ void test_turning_it_over_runs_back_what_fell() {
   TEST_ASSERT_FLOAT_WITHIN(1e-3f, 1.0f, s.u);        // all of it back in the screen-top bulb
 }
 
+// Run out, then turned straight back over inside the 8 s glow: the glow ends and the time counts again.
+void test_turning_it_over_ends_the_glow() {
+  State s; uint32_t t = 0;
+  step(s, 1.0f, 0, t); tap(s);
+  run(s, 1.0f, 181, 31, t);
+  TEST_ASSERT_TRUE(s.done);
+  run(s, -1.0f, 2, 31, t);
+  TEST_ASSERT_FALSE(s.done);
+  TEST_ASSERT_TRUE(s.flowing);
+  TEST_ASSERT_UINT32_WITHIN(1, 178, remainingS(s));
+}
+
 void test_on_its_side_or_flat_the_sand_stops() {
   State s; uint32_t t = 0;
   step(s, 1.0f, 0, t); tap(s);
@@ -112,6 +124,7 @@ int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_a_full_run_takes_its_duration_then_glows);
   RUN_TEST(test_turning_it_over_runs_back_what_fell);
+  RUN_TEST(test_turning_it_over_ends_the_glow);
   RUN_TEST(test_on_its_side_or_flat_the_sand_stops);
   RUN_TEST(test_one_tap_restarts_and_more_taps_choose_the_length);
   RUN_TEST(test_the_same_minute_at_any_frame_rate);
