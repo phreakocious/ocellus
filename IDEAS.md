@@ -1,8 +1,35 @@
 # Ideas (branch `ideas`, local, not pushed)
 
-Each built idea lives in its own commits, named for it, so you can take or drop it on its own. Each
-one has native tests, and each test failed under a one-line break of the code it guards. All five
-device envs build. Only F ran anything: the other bench boards are in a watch.
+Five built ideas and two proposals. Each built idea has native tests, and each test failed under a
+one-line break of the code it guards. ASan/UBSan is clean and all five device envs build. An
+independent review found four bugs, all fixed (0159817). Only F has run the branch: the other bench
+boards are in a watch.
+
+## How to try them
+
+- F (5B91044947) runs this branch. The new modes sit after Fermat Spiral (55) in the cycle: Level 56,
+  Dice 57, Hourglass 58, Maze 59. Jump to one with `tools/flash.py s3-touch --anim 57 --port <F>` or
+  `{"cmd":"anim","id":57}`.
+- Level: tilt it. On the flat view, tap to zero; tap again after half a turn on the same spot.
+- Dice: shake it or tap it. From the bench: `{"cmd":"roll"}`.
+- Hourglass: tap to fill; tap a full glass to change its length; turn it over; lay it down to pause.
+- Maze: tilt it; tap for a new maze.
+- Any eye mode: rest a finger and the gaze follows; hold it 1.2 s to pet; 2.5 s calms a scared or
+  annoyed eye.
+- Previews without a board: the GIFs in `tmp/ideas-gifs/`, and the stills in the notes store under
+  `docs/ideas/`.
+
+## Taking one idea alone
+
+The fixes landed after the features, so an idea is its feature commits plus parts of shared fixes:
+- Level: 92018ea, e38c80c, fbf4bf4; then 0159817 (NaN guard, the boot rotation lock).
+- Dice: eca9676 (also renames gQrDirty to gStaticDirty, which Hourglass and Maze rely on), c11d979.
+- Finger gaze and petting: a86a730, cf1328f; then 0159817 (pet release, reset on mode change,
+  touchLastHoldMs).
+- Hourglass: 388c627, c11d979, 794766b; then 0159817 (the boot rotation lock).
+- Maze: 6eb2a34; then 0159817 (play time, the boot rotation lock).
+The ids are sequential (56 to 59), so taking a later one without an earlier one means moving its id
+and the id tests (`test_anim_select`, `test_greetz`).
 
 ## Built
 
