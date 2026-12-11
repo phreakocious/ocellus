@@ -85,7 +85,7 @@ starts from calm. A tap or a swipe ends far short of 1.2 s and never counts.
 
 To check on hardware: all of it. A finger is the only test, and nobody here has one on a board.
 
-### 5. Hourglass (id 58)
+### 4. Hourglass (id 58)
 A sand timer that obeys gravity (`hourglass.h`, `test/test_hourglass`).
 - Stand the unit up and the sand runs down. Turn it over and it runs back from wherever it was, as a
   real hourglass does: turned over a minute into a 3-minute run, it runs that minute back.
@@ -100,6 +100,25 @@ A sand timer that obeys gravity (`hourglass.h`, `test/test_hourglass`).
 Limits: the sand only runs while the mode is on screen, and nothing sounds or buzzes at the end.
 
 To check on hardware: the render cost while it runs, and the feel of turning it over.
+
+### 5. Maze (id 59)
+Tilt the unit to roll a marble through a round labyrinth to the centre, where a small eye watches it
+come (`maze.h`, `test/test_maze`).
+- Each maze is carved fresh by a randomized depth-first search over 5 rings of 6 to 24 cells. The
+  tests check 199 seeds: every maze has exactly one path between any two cells and one gap into the
+  goal.
+- The marble rolls on gravity, with friction and a top speed, in substeps of 1/240 s. Each substep
+  moves it under a wall's thickness, so it cannot pass through one. Hitting a wall bounces it back
+  30%; resting against one does not, so it lies still instead of buzzing.
+- One wall test serves both the drawing and the collisions, so what you see is what stops the marble.
+- Reach the centre and the time shows for 3 s; then a new maze. A tap deals a new maze at once.
+- The maze stays in the framebuffer. A frame repaints only the marble's old box, the marble and the
+  eye, about 0.7 ms on F, and a marble at rest holds the frame. A full maze draw (new game or mode
+  entry) took 145 ms; a polynomial atan2 and no float divides brought it to 68 ms, one hitch per maze.
+
+Limits: no sound or haptics at the goal; the full draw is still a two-frame hitch.
+
+To check on hardware: the feel. Is 700 px/s^2 per g too fast or too slow on the real panel?
 
 ## Proposed, not built
 

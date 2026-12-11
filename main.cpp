@@ -44,6 +44,7 @@
 #include "dice.h"
 #include "finger_gaze.h"
 #include "hourglass.h"
+#include "maze.h"
 #if OCELLUS_AUDIO
 #include <WiFi.h>
 #include <esp_now.h>
@@ -75,6 +76,7 @@ static void greetzOnEnter();           // defined near renderGreetz; onAnimEnter
 static void levelOnEnter();            // defined near renderLevel; onAnimEnter calls it on entry
 static void diceOnEnter();             // defined near renderDice; onAnimEnter calls it on entry
 static void hourglassOnEnter();        // defined near renderHourglass; onAnimEnter calls it on entry
+static void mazeOnEnter();             // defined near renderMaze; onAnimEnter calls it on entry
 extern volatile bool gDiceRollReq;     // defined with the other cross-task flags; the bench `roll` command sets it
 static void gifRelease();              // defined near renderGif; onAnimEnter frees the decoder on exit
 static void carouselOverlay();          // defined above loop(); draws the carousel name strip
@@ -524,6 +526,7 @@ volatile uint32_t g_disturbGen = 0;
 volatile bool     gDiceRollReq = false;   // a touch tap in Dice (set in sensorReadTask, flag-only; renderDice rolls)
 volatile bool     gLevelZeroReq = false;  // a touch tap in Level (flag-only; renderLevel zeroes)
 volatile bool     gHourglassTapReq = false;   // a touch tap in Hourglass (flag-only; renderHourglass refills)
+volatile bool     gMazeNewReq = false;        // a touch tap in Maze (flag-only; renderMaze deals a new maze)
 // TEMP INSTRUMENTATION -- REVERT ME: why do side taps appear to do nothing?
 volatile int8_t  g_dbgTapDx = 0, g_dbgTapDy = 0;   // last TapDir applyEyeTap computed
 volatile int16_t g_dbgTapTarX = -1, g_dbgTapTarY = -1;  // the target it set
@@ -1144,6 +1147,7 @@ void onAnimEnter(uint8_t id) {
   if (id == LEVEL_ID) levelOnEnter();                                     // bubble starts centred and floats to its rest
   if (id == DICE_ID) diceOnEnter();                                       // a shake or tap from before entry does not roll
   if (id == HOURGLASS_ID) hourglassOnEnter();                             // the sand waited while the mode was off screen
+  if (id == MAZE_ID) mazeOnEnter();                                       // the game in progress carries on
   if (id == TREATCAT_ID) treatcatOnEnter();   // drop a stale tap + any in-progress fortune (keeps the endless treat count)
   if (id == GREETZ_ID) greetzOnEnter();       // fresh shuffle + offset on every entry
 #if OCELLUS_AUDIO
@@ -1158,7 +1162,7 @@ void onAnimEnter(uint8_t id) {
 #if OCELLUS_AUDIO
   else if (id == AUDIO_DEBUG_ID || id == WATERFALL_ID) setPanelRotation(2);  // same lock, flipped: rotation 0 reads upside-down on the Waveshare board
 #endif
-  else if (id == YINYANG_ID || id == FLUID_ID || id == LEVEL_ID || id == HOURGLASS_ID) setPanelRotation(0);   // lock the frame: auto-flip would jerk the disc / fight the sim / misread the bubble / the sand
+  else if (id == YINYANG_ID || id == FLUID_ID || id == LEVEL_ID || id == HOURGLASS_ID || id == MAZE_ID) setPanelRotation(0);   // lock the frame: auto-flip would jerk the disc / fight the sim / misread the bubble, the sand, the marble
   else                           setPanelRotation(imuRotation());        // everyone else ENTERS at true gravity; animWantsFlip decides
                                                                          // whether it keeps tracking (loop) or holds this frame for good
 #if OCELLUS_AUDIO
@@ -1346,6 +1350,7 @@ void sensorReadTask(void *pvParameters) {
         else if (currentAnimId == DICE_ID) gDiceRollReq = true;                                  // flag-only; renderDice rolls
         else if (currentAnimId == LEVEL_ID) gLevelZeroReq = true;                                // flag-only; renderLevel zeroes
         else if (currentAnimId == HOURGLASS_ID) gHourglassTapReq = true;                         // flag-only; renderHourglass refills
+        else if (currentAnimId == MAZE_ID) gMazeNewReq = true;                                   // flag-only; renderMaze deals a new maze
         break;
       case TOUCH_SWIPE_DOWN:
         // Mode-scoped: only these two modes claim swipe-down, so the gesture stays free for the
@@ -1498,7 +1503,7 @@ void multiClick() {
                   : (base == TREATCAT_ID) ? GREETZ_ID                   // 46 -> 47
                   : (base == GREETZ_ID) ? GIF_ID                        // 47 -> 48
                   : (base == GIF_ID) ? ATLAS_BASE                       // 48 -> 49 (first ported effect)
-                  : (base >= ATLAS_BASE) ? (base + 1 < ANIM_COUNT ? (uint8_t)(base + 1) : EYE_COUNT)  // 49..57 -> +1; 58 (Hourglass) wraps to Matrix
+                  : (base >= ATLAS_BASE) ? (base + 1 < ANIM_COUNT ? (uint8_t)(base + 1) : EYE_COUNT)  // 49..58 -> +1; 59 (Maze) wraps to Matrix
                   : (uint8_t)(EYE_COUNT + ((base - EYE_COUNT + 1) % EFFECT_COUNT));
   }
 }
@@ -4818,6 +4823,54 @@ void renderHourglass(uint32_t now) {
   hourglass::render(canvas->getFramebuffer(), gHourglass, now, esp_random());
 }
 
+// --- Maze (registry id 59 = MAZE_ID) ----------------------------------------------------------------------
+// A round labyrinth, logic and drawing in maze.h. The maze stays in the framebuffer: it is drawn whole
+// on a new game or when gStaticDirty says something else drew over it, and each frame after that only
+// repaints the marble's old box, the marble and the centre eye. A marble at rest holds the frame.
+// Solving shows the time for 3 s, then deals a new maze; a tap deals one at once.
+static maze::Maze gMaze;
+static maze::Ball gBall;
+static bool gMazeReady = false;
+static uint32_t gMazeLastMs = 0, gMazeStartMs = 0, gMazeSolvedMs = 0;
+static float gBallDrawnX = 1e9f, gBallDrawnY = 1e9f;
+static void mazeNew(uint32_t now) {
+  maze::generate(gMaze, esp_random()); maze::place(gBall, esp_random());
+  gMazeStartMs = now; gMazeSolvedMs = 0; gStaticDirty = true;
+}
+static void mazeOnEnter() { gMazeLastMs = 0; gMazeNewReq = false; if (!gMazeReady) { mazeNew(millis()); gMazeReady = true; } }
+void renderMaze(uint32_t now) {
+  uint16_t* fb = canvas->getFramebuffer();
+  if (gMazeNewReq || (gMazeSolvedMs && now - gMazeSolvedMs >= 3000)) { gMazeNewReq = false; mazeNew(now); }
+  int16_t ax, ay, az;
+  float gx = 0, gy = 0;
+  if (imuPresent && imuLatestAccel(&ax, &ay, &az)) screenGravity(ax, ay, gx, gy);
+  float dt = gMazeLastMs ? (float)(now - gMazeLastMs) * 0.001f : 0.0f;
+  gMazeLastMs = now;
+  bool justSolved = false;
+  if (!gMazeSolvedMs) {
+    maze::step(gMaze, gBall, gx, gy, dt);
+    if (maze::solved(gBall)) { gMazeSolvedMs = now; justSolved = true; }
+  }
+  if (gStaticDirty) {
+    gStaticDirty = false;
+    maze::drawMaze(fb, gMaze);
+  } else if (!justSolved && fabsf(gBall.x - gBallDrawnX) < 0.1f && fabsf(gBall.y - gBallDrawnY) < 0.1f) {
+    gFbUnchanged = true;                           // the marble has not moved: hold the frame
+    return;
+  } else {
+    int bx = maze::CX + (int)gBallDrawnX, by = maze::CY + (int)gBallDrawnY, r = (int)maze::BALL_R + 2;
+    maze::restore(fb, gMaze, bx - r, by - r, bx + r + 1, by + r + 1);
+  }
+  maze::drawBall(fb, gBall);
+  maze::drawEye(fb, gBall);
+  gBallDrawnX = gBall.x; gBallDrawnY = gBall.y;
+  if (gMazeSolvedMs) {
+    uint32_t s = (gMazeSolvedMs - gMazeStartMs) / 1000;
+    char buf[24]; snprintf(buf, sizeof buf, "solved %u:%02u", (unsigned)(s / 60), (unsigned)(s % 60));
+    maze::label(fb, maze::CY + 30, buf);
+  }
+}
+
 // --- Sensor debug (registry id 42 = DEBUG_ID) ------------------------------------------------------------
 // Dev screen: raw accel/gyro/battery/touch + an arrow pointing where the fluid computes "down".
 // Reach it with `flash.py s3-touch --anim 42` (or {"cmd":"anim","id":42}); it's not in the button cycle.
@@ -6047,12 +6100,12 @@ void loop() {
   if (gCarouselOpen) carouselBandRestore();   // undo last frame's strip BEFORE the renderer runs
 #endif
   if (id == PIPES_ID || id == SLIDESHOW_ID || id == BOIDS_ID || id == SWIRL_ID || id == TREATCAT_ID ||
-      id == GIF_ID || id == QR_ID || (id >= ATLAS_BASE && id < ATLAS_END) || id == LEVEL_ID || id == DICE_ID || id == HOURGLASS_ID) {
+      id == GIF_ID || id == QR_ID || (id >= ATLAS_BASE && id < ATLAS_END) || id == LEVEL_ID || id == DICE_ID || id == HOURGLASS_ID || id == MAZE_ID) {
     // no clear: pipes accumulate; slideshow keeps its blitted slide resident (loaded on change
     // only); boids fades its own trail (fadeFrame) instead of hard-clearing; swirl's upscale
     // writes every pixel; the GIF player needs frame persistence for disposal modes; QR clears
     // itself on repaint and holds the frame otherwise (flush skip); the atlas
-    // effects self-cover (blitUp writes every pixel; the draw effects fillScreen their own bg); Level, Dice and Hourglass write every pixel
+    // effects self-cover (blitUp writes every pixel; the draw effects fillScreen their own bg); Level, Dice and Hourglass write every pixel; Maze keeps its maze in the frame and repaints what moved
   } else {
     canvas->fillScreen(BLACK);
   }
@@ -6068,6 +6121,7 @@ void loop() {
   else if (id == LEVEL_ID)                renderLevel(now);         // id 56: spirit level
   else if (id == DICE_ID)                 renderDice(now);          // id 57: shake or tap to roll
   else if (id == HOURGLASS_ID)            renderHourglass(now);     // id 58: sand timer
+  else if (id == MAZE_ID)                 renderMaze(now);          // id 59: tilt maze
   else if (id == DEBUG_ID)                renderSensorDebug(now);   // id 42: dev sensor screen
 #if OCELLUS_AUDIO
   else if (id == AUDIO_DEBUG_ID)          renderAudioDebug(now);    // id 43: dev ESP-NOW/audio telemetry
