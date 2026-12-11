@@ -43,6 +43,7 @@
 #include "level.h"
 #include "dice.h"
 #include "finger_gaze.h"
+#include "hourglass.h"
 #if OCELLUS_AUDIO
 #include <WiFi.h>
 #include <esp_now.h>
@@ -73,6 +74,7 @@ void renderSlideshow(uint32_t now);
 static void greetzOnEnter();           // defined near renderGreetz; onAnimEnter calls it on entry
 static void levelOnEnter();            // defined near renderLevel; onAnimEnter calls it on entry
 static void diceOnEnter();             // defined near renderDice; onAnimEnter calls it on entry
+static void hourglassOnEnter();        // defined near renderHourglass; onAnimEnter calls it on entry
 extern volatile bool gDiceRollReq;     // defined with the other cross-task flags; the bench `roll` command sets it
 static void gifRelease();              // defined near renderGif; onAnimEnter frees the decoder on exit
 static void carouselOverlay();          // defined above loop(); draws the carousel name strip
@@ -521,6 +523,7 @@ volatile bool     g_shakeReq = false;
 volatile uint32_t g_disturbGen = 0;
 volatile bool     gDiceRollReq = false;   // a touch tap in Dice (set in sensorReadTask, flag-only; renderDice rolls)
 volatile bool     gLevelZeroReq = false;  // a touch tap in Level (flag-only; renderLevel zeroes)
+volatile bool     gHourglassTapReq = false;   // a touch tap in Hourglass (flag-only; renderHourglass refills)
 // TEMP INSTRUMENTATION -- REVERT ME: why do side taps appear to do nothing?
 volatile int8_t  g_dbgTapDx = 0, g_dbgTapDy = 0;   // last TapDir applyEyeTap computed
 volatile int16_t g_dbgTapTarX = -1, g_dbgTapTarY = -1;  // the target it set
@@ -1140,6 +1143,7 @@ void onAnimEnter(uint8_t id) {
   if (id == FLUID_ID) resetFluid();                                       // fresh liquid on entry
   if (id == LEVEL_ID) levelOnEnter();                                     // bubble starts centred and floats to its rest
   if (id == DICE_ID) diceOnEnter();                                       // a shake or tap from before entry does not roll
+  if (id == HOURGLASS_ID) hourglassOnEnter();                             // the sand waited while the mode was off screen
   if (id == TREATCAT_ID) treatcatOnEnter();   // drop a stale tap + any in-progress fortune (keeps the endless treat count)
   if (id == GREETZ_ID) greetzOnEnter();       // fresh shuffle + offset on every entry
 #if OCELLUS_AUDIO
@@ -1154,7 +1158,7 @@ void onAnimEnter(uint8_t id) {
 #if OCELLUS_AUDIO
   else if (id == AUDIO_DEBUG_ID || id == WATERFALL_ID) setPanelRotation(2);  // same lock, flipped: rotation 0 reads upside-down on the Waveshare board
 #endif
-  else if (id == YINYANG_ID || id == FLUID_ID || id == LEVEL_ID) setPanelRotation(0);   // lock the frame: auto-flip would jerk the disc / fight the sim / misread the bubble
+  else if (id == YINYANG_ID || id == FLUID_ID || id == LEVEL_ID || id == HOURGLASS_ID) setPanelRotation(0);   // lock the frame: auto-flip would jerk the disc / fight the sim / misread the bubble / the sand
   else                           setPanelRotation(imuRotation());        // everyone else ENTERS at true gravity; animWantsFlip decides
                                                                          // whether it keeps tracking (loop) or holds this frame for good
 #if OCELLUS_AUDIO
@@ -1341,6 +1345,7 @@ void sensorReadTask(void *pvParameters) {
         else if (currentAnimId == GIF_ID || currentAnimId == SLIDESHOW_ID) gClipNextReq = true;  // flag-only; loop() advances
         else if (currentAnimId == DICE_ID) gDiceRollReq = true;                                  // flag-only; renderDice rolls
         else if (currentAnimId == LEVEL_ID) gLevelZeroReq = true;                                // flag-only; renderLevel zeroes
+        else if (currentAnimId == HOURGLASS_ID) gHourglassTapReq = true;                         // flag-only; renderHourglass refills
         break;
       case TOUCH_SWIPE_DOWN:
         // Mode-scoped: only these two modes claim swipe-down, so the gesture stays free for the
@@ -1493,7 +1498,7 @@ void multiClick() {
                   : (base == TREATCAT_ID) ? GREETZ_ID                   // 46 -> 47
                   : (base == GREETZ_ID) ? GIF_ID                        // 47 -> 48
                   : (base == GIF_ID) ? ATLAS_BASE                       // 48 -> 49 (first ported effect)
-                  : (base >= ATLAS_BASE) ? (base + 1 < ANIM_COUNT ? (uint8_t)(base + 1) : EYE_COUNT)  // 49..56 -> +1; 57 (Dice) wraps to Matrix
+                  : (base >= ATLAS_BASE) ? (base + 1 < ANIM_COUNT ? (uint8_t)(base + 1) : EYE_COUNT)  // 49..57 -> +1; 58 (Hourglass) wraps to Matrix
                   : (uint8_t)(EYE_COUNT + ((base - EYE_COUNT + 1) % EFFECT_COUNT));
   }
 }
@@ -4789,6 +4794,30 @@ void renderDice(uint32_t now) {
   dice::render(canvas->getFramebuffer(), gDice);
 }
 
+// --- Hourglass (registry id 58 = HOURGLASS_ID) ------------------------------------------------------------
+// A sand timer, logic and drawing in hourglass.h. Screen gravity decides which bulb drains (rotation is
+// locked to 0, as for Level). Off screen the sand waits: nothing steps it. A frame with nothing moving
+// (empty, or lying down) is drawn once and held, like Dice at rest.
+static hourglass::State gHourglass;
+static uint32_t gHourglassLastMs = 0;
+static bool gHourglassWasMoving = false;
+static void hourglassOnEnter() { gHourglassLastMs = 0; gHourglassTapReq = false; }
+void renderHourglass(uint32_t now) {
+  int16_t ax, ay, az;
+  float gx = 0, gy = 1;                            // no IMU: upright
+  if (imuPresent && imuLatestAccel(&ax, &ay, &az)) screenGravity(ax, ay, gx, gy);
+  if (gHourglassTapReq) { gHourglassTapReq = false; hourglass::tap(gHourglass); gStaticDirty = true; }
+  float dt = gHourglassLastMs ? (float)(now - gHourglassLastMs) * 0.001f : 0.0f;
+  gHourglassLastMs = now;
+  int8_t down = gHourglass.down;
+  hourglass::step(gHourglass, gy, dt, now);
+  bool moving = gHourglass.flowing || gHourglass.done;
+  if (gHourglass.down != down) gStaticDirty = true;  // turned over while still: the label turns too
+  if (!moving && !gHourglassWasMoving && !gStaticDirty) { gFbUnchanged = true; return; }
+  gStaticDirty = false; gHourglassWasMoving = moving;
+  hourglass::render(canvas->getFramebuffer(), gHourglass, now, esp_random());
+}
+
 // --- Sensor debug (registry id 42 = DEBUG_ID) ------------------------------------------------------------
 // Dev screen: raw accel/gyro/battery/touch + an arrow pointing where the fluid computes "down".
 // Reach it with `flash.py s3-touch --anim 42` (or {"cmd":"anim","id":42}); it's not in the button cycle.
@@ -6018,12 +6047,12 @@ void loop() {
   if (gCarouselOpen) carouselBandRestore();   // undo last frame's strip BEFORE the renderer runs
 #endif
   if (id == PIPES_ID || id == SLIDESHOW_ID || id == BOIDS_ID || id == SWIRL_ID || id == TREATCAT_ID ||
-      id == GIF_ID || id == QR_ID || (id >= ATLAS_BASE && id < ATLAS_END) || id == LEVEL_ID || id == DICE_ID) {
+      id == GIF_ID || id == QR_ID || (id >= ATLAS_BASE && id < ATLAS_END) || id == LEVEL_ID || id == DICE_ID || id == HOURGLASS_ID) {
     // no clear: pipes accumulate; slideshow keeps its blitted slide resident (loaded on change
     // only); boids fades its own trail (fadeFrame) instead of hard-clearing; swirl's upscale
     // writes every pixel; the GIF player needs frame persistence for disposal modes; QR clears
     // itself on repaint and holds the frame otherwise (flush skip); the atlas
-    // effects self-cover (blitUp writes every pixel; the draw effects fillScreen their own bg); Level and Dice write every pixel
+    // effects self-cover (blitUp writes every pixel; the draw effects fillScreen their own bg); Level, Dice and Hourglass write every pixel
   } else {
     canvas->fillScreen(BLACK);
   }
@@ -6038,6 +6067,7 @@ void loop() {
   else if (id >= ATLAS_BASE && id < ATLAS_END) renderAtlas(id - ATLAS_BASE, now);   // ids 49..55: ported lab effects (before the AUDIO_BASE catch-all)
   else if (id == LEVEL_ID)                renderLevel(now);         // id 56: spirit level
   else if (id == DICE_ID)                 renderDice(now);          // id 57: shake or tap to roll
+  else if (id == HOURGLASS_ID)            renderHourglass(now);     // id 58: sand timer
   else if (id == DEBUG_ID)                renderSensorDebug(now);   // id 42: dev sensor screen
 #if OCELLUS_AUDIO
   else if (id == AUDIO_DEBUG_ID)          renderAudioDebug(now);    // id 43: dev ESP-NOW/audio telemetry

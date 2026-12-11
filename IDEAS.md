@@ -85,9 +85,25 @@ starts from calm. A tap or a swipe ends far short of 1.2 s and never counts.
 
 To check on hardware: all of it. A finger is the only test, and nobody here has one on a board.
 
+### 5. Hourglass (id 58)
+A sand timer that obeys gravity (`hourglass.h`, `test/test_hourglass`).
+- Stand the unit up and the sand runs down. Turn it over and it runs back from wherever it was, as a
+  real hourglass does: turned over a minute into a 3-minute run, it runs that minute back.
+- Lay it on its side or flat and the sand stops, which pauses the timer.
+- A tap refills the top bulb. A tap on a full bulb steps to the next length: 1, 3, 5, 10, 25 min.
+- The time left shows beside the neck, upright for whoever holds it. When the top empties, the sand
+  glows for 8 s. An empty glass shows, dimmed, the length a tap would start.
+- The sand piles taller in the narrow neck than at the wide cap, because the area is summed row by
+  row, and a stream falls through the neck while it runs.
+- A glass with nothing moving (empty or lying down) is drawn once and held, like Dice at rest.
+
+Limits: the sand only runs while the mode is on screen, and nothing sounds or buzzes at the end.
+
+To check on hardware: the render cost while it runs, and the feel of turning it over.
+
 ## Proposed, not built
 
-### 4. Firefly sync
+### 6. Firefly sync
 Units in radio range blink in unison. Each eye's blink becomes a pulse-coupled oscillator
 (Mirollo-Strogatz): when a unit hears a neighbour blink over ESP-NOW, it nudges its own blink phase
 forward. A shelf of units drifts into lockstep within a few minutes, and each still blinks on its own
@@ -95,7 +111,7 @@ when alone. The cost: the radio must listen, which stops the frame-gap nap. So m
 config toggle, off by default. Testing it needs two free boards. A native simulation can test that
 the phases converge.
 
-### 5. Pick up to wake
+### 7. Pick up to wake
 Use the QMI8658's wake-on-motion as a deep-sleep wake source: pick the unit up and the eye opens. Two
 risks:
 - Deep-sleep wake sources are sticky. `ext1` also turns off the pull-ups on the pins it is given (see
