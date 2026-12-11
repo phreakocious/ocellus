@@ -13,6 +13,9 @@
 namespace hourglass {
 
 constexpr int RES = 240, CX = 120, CY = 120;
+// Two pixels per 32-bit store. may_alias: the device builds at -Os, which turns on strict aliasing,
+// and these stores land in a uint16_t framebuffer that the same frame reads back pixel by pixel.
+typedef uint32_t __attribute__((__may_alias__)) u32alias;
 constexpr int BULB_H = 92;                      // rows from the neck to a cap
 constexpr float BULB_W = 62.0f, NECK_W = 4.0f;  // half-widths at the caps and at the neck
 constexpr float UPRIGHT_G = 0.5f;               // |gy| under this: on its side or flat, the sand stops
@@ -83,7 +86,7 @@ inline void fill(uint16_t* row, int a, int b, uint16_t c) {   // 32-bit stores; 
   a = std::max(a, 0); b = std::min(b, RES - 1);
   if (a > b) return;
   if (a & 1) row[a++] = c;
-  uint32_t* w = (uint32_t*)(row + a), v = (uint32_t)c | ((uint32_t)c << 16);
+  u32alias* w = reinterpret_cast<u32alias*>(row + a); uint32_t v = (uint32_t)c | ((uint32_t)c << 16);
   int n = (b - a + 1) >> 1;
   for (int i = 0; i < n; i++) w[i] = v;
   if ((b - a + 1) & 1) row[b] = c;

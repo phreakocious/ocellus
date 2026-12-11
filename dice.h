@@ -12,6 +12,9 @@
 namespace dice {
 
 constexpr int RES = 240, CX = 120, CY = 120;
+// Two pixels per 32-bit store. may_alias: the device builds at -Os, which turns on strict aliasing,
+// and these stores land in a uint16_t framebuffer that the same frame reads back pixel by pixel.
+typedef uint32_t __attribute__((__may_alias__)) u32alias;
 constexpr int FELT_R = 118;
 constexpr float HALF = 66.0f;                 // half the die's side; a corner reaches 66*sqrt(2) = 93 px
 constexpr float CORNER = 16.0f;               // corner radius
@@ -104,7 +107,7 @@ inline void fillRun(uint16_t* row, int a, int b, uint16_t c) {
   a = std::max(a, 0); b = std::min(b, RES - 1);
   if (a > b) return;
   if (a & 1) row[a++] = c;                         // the framebuffer is 4-byte aligned, and so is each 240-px row
-  uint32_t* w = (uint32_t*)(row + a), v = (uint32_t)c | ((uint32_t)c << 16);
+  u32alias* w = reinterpret_cast<u32alias*>(row + a); uint32_t v = (uint32_t)c | ((uint32_t)c << 16);
   int pairs = (b - a + 1) >> 1;
   for (int i = 0; i < pairs; i++) w[i] = v;
   if ((b - a + 1) & 1) row[b] = c;
