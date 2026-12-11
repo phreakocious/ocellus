@@ -43,3 +43,6 @@ inline FingerGazeStep fingerGazeStep(FingerGaze& g, bool down, int fx, int fy, u
 // PET_HOLD_MS, so only a resting or stroking finger gets there.
 inline uint32_t fingerGazeHeldMs(const FingerGaze& g, uint32_t now) { return g.active ? now - g.downMs : 0; }
 inline bool fingerGazePetted(const FingerGaze& g, uint32_t now) { return fingerGazeHeldMs(g, now) >= PET_HOLD_MS; }
+// A touch held this long ended a pet: its release is neither a tap (a poke and a jitter) nor a swipe
+// (a mode change), even though the panel reports one. Taps and deliberate swipes end far sooner.
+inline bool fingerGazeWasPet(uint32_t holdMs) { return holdMs >= PET_HOLD_MS; }

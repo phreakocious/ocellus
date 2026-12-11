@@ -125,6 +125,9 @@ TouchGesture touchPoll();            // one gesture per finger-down; TOUCH_NONE 
 //   bit 31   : finger down
 //   bits 23..12 : x   bits 11..0 : y   (screen space, already normalized)
 extern volatile uint32_t gTouchSnap;
+// How long the touch that touchPoll() just ended was down (ms). Written and read in the touch task only,
+// next to the gesture it explains: a release after a long hold is petting, not a tap or a swipe.
+extern uint32_t touchLastHoldMs;
 
 inline uint32_t touchSnapPack(bool down, int x, int y) {
   if (x < 0) x = 0; if (x > TOUCH_MAX) x = TOUCH_MAX;

@@ -1126,7 +1126,14 @@ static bool animWantsFlip(uint8_t id) {
 }
 
 // Re-init per-animation state when an animation becomes active.
+// Modes whose physics reads screen gravity at rotation 0: auto-flip would jerk the disc, fight the sim,
+// or turn the bubble, the sand and the marble the wrong way.
+static bool animLocksRotation(uint8_t id) {
+  return id == YINYANG_ID || id == FLUID_ID || id == LEVEL_ID || id == HOURGLASS_ID || id == MAZE_ID;
+}
+
 void onAnimEnter(uint8_t id) {
+  gFingerGaze = FingerGaze{};   // a finger that left with the old mode (a swipe out) is not on this one
   clipHoldClear();   // a hold must never outlive its mode (esp. the global auto-cycle gate)
   gStaticDirty = true;   // any mode entry invalidates a static-frame skip (the FB holds the prior mode's pixels)
   ensureRadio(isAudioMode(id));
@@ -1162,7 +1169,7 @@ void onAnimEnter(uint8_t id) {
 #if OCELLUS_AUDIO
   else if (id == AUDIO_DEBUG_ID || id == WATERFALL_ID) setPanelRotation(2);  // same lock, flipped: rotation 0 reads upside-down on the Waveshare board
 #endif
-  else if (id == YINYANG_ID || id == FLUID_ID || id == LEVEL_ID || id == HOURGLASS_ID || id == MAZE_ID) setPanelRotation(0);   // lock the frame: auto-flip would jerk the disc / fight the sim / misread the bubble, the sand, the marble
+  else if (animLocksRotation(id)) setPanelRotation(0);                   // lock the frame (animLocksRotation)
   else                           setPanelRotation(imuRotation());        // everyone else ENTERS at true gravity; animWantsFlip decides
                                                                          // whether it keeps tracking (loop) or holds this frame for good
 #if OCELLUS_AUDIO
@@ -1323,17 +1330,20 @@ void sensorReadTask(void *pvParameters) {
     if (tg != TOUCH_NONE) { g_lastGesture = (int)tg; g_lastGestureMs = millis(); }  // for the sensor-debug screen
     switch (tg) {
       case TOUCH_SWIPE_UP:
+        if (currentAnimId < EYE_COUNT && fingerGazeWasPet(touchLastHoldMs)) break;   // a stroke, not a swipe
         gCarouselReq = true;                    // flag-only; loop() builds the list and opens it
         lastInteractionTime = millis();
         break;
       // Swipe LEFT advances, matching Carousel::drag() (finger left = list forward) and every
       // physical carousel: the content follows the finger, so the NEXT id comes in from the right.
       case TOUCH_SWIPE_LEFT:                    // next enabled anim (mirrors singleClick)
+        if (currentAnimId < EYE_COUNT && fingerGazeWasPet(touchLastHoldMs)) break;   // a stroke, not a swipe
         if (gCarouselOpen) break;               // the carousel owns the horizontal axis while it is up:
         g_pendingAnim = nextFavorite(gConfig.favoritesMask, animBase());   // a drag ends in a swipe on release,
         lastInteractionTime = millis();                                    // which would jump one step PAST the flick
         break;
       case TOUCH_SWIPE_RIGHT:                   // previous enabled anim
+        if (currentAnimId < EYE_COUNT && fingerGazeWasPet(touchLastHoldMs)) break;   // a stroke, not a swipe
         if (gCarouselOpen) break;
         g_pendingAnim = prevFavorite(gConfig.favoritesMask, animBase());
         lastInteractionTime = millis();
@@ -1345,7 +1355,7 @@ void sensorReadTask(void *pvParameters) {
           int tx = touchLastX, ty = touchLastY;
           tx = tx < 0 ? 0 : (tx > 239 ? 239 : tx); ty = ty < 0 ? 0 : (ty > 239 ? 239 : ty);
           gTreatTap = (1u << 31) | ((uint32_t)tx << 12) | (uint32_t)ty;
-        } else if (currentAnimId < EYE_COUNT) { isJittering = true; jitterEndTime = millis() + 500; g_touchTapCount++; }
+        } else if (currentAnimId < EYE_COUNT) { if (!fingerGazeWasPet(touchLastHoldMs)) { isJittering = true; jitterEndTime = millis() + 500; g_touchTapCount++; } }   // the end of a pet is not a poke
         else if (currentAnimId == GIF_ID || currentAnimId == SLIDESHOW_ID) gClipNextReq = true;  // flag-only; loop() advances
         else if (currentAnimId == DICE_ID) gDiceRollReq = true;                                  // flag-only; renderDice rolls
         else if (currentAnimId == LEVEL_ID) gLevelZeroReq = true;                                // flag-only; renderLevel zeroes
@@ -2178,6 +2188,9 @@ void setup() {
   Serial.printf("[boot] cpu %lu MHz rot=%u imu=%d/%u tch=%d/%u\n", (unsigned long)getCpuFrequencyMhz(),
                 (unsigned)gAppliedRot, (int)imuPresent, (unsigned)imuProbeTries,
                 (int)touchPresent, (unsigned)touchProbeTries);   // rot is the gravity seed the splash drew at
+  // That seed overrode the boot mode's own lock, which onAnimEnter applied before imuBegin(): put it
+  // back, or a unit started upside down runs Fluid, Level, Hourglass or Maze with gravity reversed.
+  if (imuPresent && animLocksRotation(currentAnimId)) setPanelRotation(0);
 }
 
 // DOOM corridor tube, drawn with a vertical pixel offset (yOff) so the trap-door drop can pan between
@@ -4831,16 +4844,17 @@ void renderHourglass(uint32_t now) {
 static maze::Maze gMaze;
 static maze::Ball gBall;
 static bool gMazeReady = false;
-static uint32_t gMazeLastMs = 0, gMazeStartMs = 0, gMazeSolvedMs = 0;
+static uint32_t gMazeLastMs = 0, gMazeSolvedMs = 0;
+static float gMazePlayS = 0;                       // seconds on screen in this game: time in other modes does not count
 static float gBallDrawnX = 1e9f, gBallDrawnY = 1e9f;
-static void mazeNew(uint32_t now) {
+static void mazeNew() {
   maze::generate(gMaze, esp_random()); maze::place(gBall, esp_random());
-  gMazeStartMs = now; gMazeSolvedMs = 0; gStaticDirty = true;
+  gMazePlayS = 0; gMazeSolvedMs = 0; gStaticDirty = true;
 }
-static void mazeOnEnter() { gMazeLastMs = 0; gMazeNewReq = false; if (!gMazeReady) { mazeNew(millis()); gMazeReady = true; } }
+static void mazeOnEnter() { gMazeLastMs = 0; gMazeNewReq = false; if (!gMazeReady) { mazeNew(); gMazeReady = true; } }
 void renderMaze(uint32_t now) {
   uint16_t* fb = canvas->getFramebuffer();
-  if (gMazeNewReq || (gMazeSolvedMs && now - gMazeSolvedMs >= 3000)) { gMazeNewReq = false; mazeNew(now); }
+  if (gMazeNewReq || (gMazeSolvedMs && now - gMazeSolvedMs >= 3000)) { gMazeNewReq = false; mazeNew(); }
   int16_t ax, ay, az;
   float gx = 0, gy = 0;
   if (imuPresent && imuLatestAccel(&ax, &ay, &az)) screenGravity(ax, ay, gx, gy);
@@ -4848,6 +4862,7 @@ void renderMaze(uint32_t now) {
   gMazeLastMs = now;
   bool justSolved = false;
   if (!gMazeSolvedMs) {
+    gMazePlayS += dt;
     maze::step(gMaze, gBall, gx, gy, dt);
     if (maze::solved(gBall)) { gMazeSolvedMs = now; justSolved = true; }
   }
@@ -4865,7 +4880,7 @@ void renderMaze(uint32_t now) {
   maze::drawEye(fb, gBall);
   gBallDrawnX = gBall.x; gBallDrawnY = gBall.y;
   if (gMazeSolvedMs) {
-    uint32_t s = (gMazeSolvedMs - gMazeStartMs) / 1000;
+    uint32_t s = (uint32_t)gMazePlayS;
     char buf[24]; snprintf(buf, sizeof buf, "solved %u:%02u", (unsigned)(s / 60), (unsigned)(s % 60));
     maze::label(fb, maze::CY + 30, buf);
   }

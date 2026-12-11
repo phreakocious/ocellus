@@ -161,6 +161,13 @@ void test_a_late_second_tap_starts_over() {
   TEST_ASSERT_EQUAL_FLOAT(-0.01f, z.ox);                            // a fresh first tap, not an average
   TEST_ASSERT_TRUE(zeroAwaitingFlip(z, FLIP_MS + 6));
 }
+void test_a_nan_reading_is_not_zeroed() {           // it would be saved to NVS and poison every reading after
+  Zero z;
+  TEST_ASSERT_FALSE(zeroTap(z, NAN, 0.0f, 0));
+  TEST_ASSERT_FALSE(zeroTap(z, 0.0f, NAN, 0));
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, z.ox);
+  TEST_ASSERT_FALSE(zeroAwaitingFlip(z, 1));
+}
 void test_a_tilted_unit_is_not_zeroed() {
   Zero z;
   zeroTap(z, 0.01f, 0.01f, 0);
@@ -198,6 +205,7 @@ int main(int, char**) {
   RUN_TEST(test_the_flip_average_cancels_the_surface);
   RUN_TEST(test_a_late_second_tap_starts_over);
   RUN_TEST(test_a_tilted_unit_is_not_zeroed);
+  RUN_TEST(test_a_nan_reading_is_not_zeroed);
   RUN_TEST(test_readout_filter_settles_at_any_frame_rate);
   return UNITY_END();
 }

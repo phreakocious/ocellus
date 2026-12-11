@@ -218,7 +218,7 @@ struct Zero { float ox = 0, oy = 0, ax = 0, ay = 0; uint32_t firstMs = 0; bool a
 inline bool zeroAwaitingFlip(const Zero& z, uint32_t now) { return z.awaitingFlip && now - z.firstMs < FLIP_MS; }
 // False, and nothing changes, when the reading is too far off level to be a chip's offset.
 inline bool zeroTap(Zero& z, float rx, float ry, uint32_t now) {
-  if (rx * rx + ry * ry > ZERO_MAX_G * ZERO_MAX_G) return false;
+  if (!(rx * rx + ry * ry <= ZERO_MAX_G * ZERO_MAX_G)) return false;   // written so a NaN reading is refused too
   if (zeroAwaitingFlip(z, now)) {
     z.ox = (z.ax + rx) * 0.5f; z.oy = (z.ay + ry) * 0.5f; z.awaitingFlip = false;
   } else {

@@ -86,6 +86,14 @@ void test_a_stuck_bit_is_not_petting() {
   TEST_ASSERT_FALSE(fingerGazePetted(g, t));
 }
 
+// The release of a pet: the panel reports a tap or a swipe, and it must be neither. Absolute times,
+// so the threshold cannot drift into the range of a real tap or swipe.
+void test_the_release_of_a_pet_is_not_a_tap_or_a_swipe() {
+  TEST_ASSERT_FALSE(fingerGazeWasPet(150));          // a tap
+  TEST_ASSERT_FALSE(fingerGazeWasPet(700));          // a slow, deliberate swipe
+  TEST_ASSERT_TRUE(fingerGazeWasPet(1500));          // a pet
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_gaze_settles_on_the_finger);
@@ -97,5 +105,6 @@ int main(int, char**) {
   RUN_TEST(test_petting_starts_after_the_hold_and_ends_on_release);
   RUN_TEST(test_a_swipe_is_never_petting_and_a_rest_is);
   RUN_TEST(test_a_stuck_bit_is_not_petting);
+  RUN_TEST(test_the_release_of_a_pet_is_not_a_tap_or_a_swipe);
   return UNITY_END();
 }
