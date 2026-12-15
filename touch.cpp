@@ -7,6 +7,7 @@ bool touchPresent = false;
 uint8_t touchProbeTries = 0;          // defined for every board so the extern resolves; 0 == never probed
 int touchLastX = 0, touchLastY = 0;   // defined for every board so the extern resolves; only written on the Waveshare board
 volatile uint32_t gTouchSnap = 0;   // defined for every board so the extern resolves; only written on the Waveshare board
+uint32_t touchLastHoldMs = 0;       // same: how long the touch that just ended was down
 
 #if !defined(BOARD_WAVESHARE_128)
 // No CST816S off the Waveshare board, and the whole implementation is compiled out rather than merely
@@ -102,6 +103,7 @@ TouchGesture touchPoll() {
   static bool haveDown = false;   // has downX/downY been seeded for the CURRENT touch yet
   static uint8_t captured = 0;
   static int downX = 0, downY = 0;   // touch-down position, to tell a stationary tap from a swipe
+  static uint32_t downMs = 0;        // when this touch began, for touchLastHoldMs
   static const int TAP_MOVE_SQ = 30 * 30;   // release within ~30px of the down point == a tap
   // Idle short-circuit: when no touch is in progress and INT is de-asserted (HIGH), the CST816S has no
   // new data and NAKs I2C reads -- reading anyway floods Wire with logged errors and starves the render
@@ -116,6 +118,7 @@ TouchGesture touchPoll() {
   int fingers = rd(0x02);
   if (fingers < 0) return TOUCH_NONE;   // I2C read error: hold state, don't mistake it for finger-up (would double-fire a gesture)
   if (fingers > 0) {
+    if (!down) downMs = millis();
     down = true;
     int xh = rd(0x03), xl = rd(0x04), yh = rd(0x05), yl = rd(0x06);
     // Normalize to SCREEN space here, once, so every consumer downstream (treatcat's
@@ -148,6 +151,7 @@ TouchGesture touchPoll() {
   }
   if (!down) return TOUCH_NONE;
   down = false;
+  touchLastHoldMs = millis() - downMs;   // set before any gesture returns: the handler reads it with the gesture
   gTouchSnap = 0;                    // finger up; the carousel ends its drag on this
   haveDown = false;
   uint8_t c = captured; captured = 0;

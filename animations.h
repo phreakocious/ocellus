@@ -8,7 +8,7 @@
 // The reserved holes are USED UP (37 = Garden Eels): audio stays pinned at 38..41 and debug at
 // 42..44 in EVERY flavor, so `anim` / flash.py --anim numbers mean the same screen in both
 // flavors (audio-off simply has no 38..41 entries). Effects now continue ABOVE the debug block:
-// 45 = Swirl, 46 = treatcat, 47 = Greetz, 48 = GIFs, 49..55 = ported lab effects, next effect 56+ -- do NOT shift
+// 45 = Swirl, 46 = treatcat, 47 = Greetz, 48 = GIFs, 49..55 = ported lab effects, 56 = Level, 57 = Dice, 58 = Hourglass, 59 = Maze, next effect 60+ -- do NOT shift
 // audio/debug; units in the field have those ids in saved configs. The debug ids (42..44) are
 // interior holes in the playable
 // space, so membership stays isPlayableId()/animIdKnown(), never a plain `< ANIM_COUNT` check.
@@ -33,16 +33,25 @@ constexpr uint8_t GIF_ID    = 48;     // animated GIFs from LittleFS
 constexpr uint8_t ATLAS_BASE = 49;    // id 49: first ported creative-coding lab effect (atlas.html catalog)
 constexpr int ATLAS_COUNT  = 7;       // ids 49..55: Julia, Interference, Munching Squares, Wireframe Globe, Rose Window, Polar Rose, Fermat Spiral
 constexpr uint8_t GLOBE_ID = ATLAS_BASE + 3;   // id 52; reads accel+gyro, so it owns its frame -- see animWantsGyro/animWantsFlip
-constexpr int ANIM_COUNT   = ATLAS_BASE + ATLAS_COUNT;   // = 56; one PAST the highest playable id (55). An id BOUND, not a count (42..44 are holes; next effect -> 56+)
+constexpr int ATLAS_END    = ATLAS_BASE + ATLAS_COUNT;   // = 56; one past the last lab effect
+constexpr uint8_t LEVEL_ID = 56;      // spirit level (level.h); reads accel, locks rotation 0
+constexpr uint8_t DICE_ID  = 57;      // shake or tap to roll a d6 (dice.h)
+constexpr uint8_t HOURGLASS_ID = 58;  // a sand timer that obeys gravity (hourglass.h); locks rotation 0
+constexpr uint8_t MAZE_ID  = 59;      // tilt a marble through a round maze (maze.h); locks rotation 0
+constexpr int ANIM_COUNT   = MAZE_ID + 1;   // = 60; one PAST the highest playable id (59). An id BOUND, not a count (42..44 are holes; next effect -> 60+)
 constexpr uint64_t PLAYABLE_MASK = ((1ull << (EYE_COUNT + EFFECT_COUNT)) - 1)
                                  | (AUDIO_COUNT ? ((1ull << AUDIO_COUNT) - 1) << AUDIO_BASE : 0)
                                  | (1ull << SWIRL_ID)
                                  | (1ull << TREATCAT_ID)
                                  | (1ull << GREETZ_ID)
                                  | (1ull << GIF_ID)
-                                 | (((1ull << ATLAS_COUNT) - 1) << ATLAS_BASE);   // ids 49..55
+                                 | (((1ull << ATLAS_COUNT) - 1) << ATLAS_BASE)    // ids 49..55
+                                 | (1ull << LEVEL_ID)
+                                 | (1ull << DICE_ID)
+                                 | (1ull << HOURGLASS_ID)
+                                 | (1ull << MAZE_ID);
 inline bool isPlayableId(int id) { return id >= 0 && id < 64 && ((PLAYABLE_MASK >> id) & 1); }
-constexpr int PLAYABLE_ENTRY_COUNT = EYE_COUNT + EFFECT_COUNT + AUDIO_COUNT + 4 + ATLAS_COUNT;  // +4 = Swirl/treatcat/Greetz/GIFs (45..48), +ATLAS_COUNT ported lab effects (49..55)
+constexpr int PLAYABLE_ENTRY_COUNT = EYE_COUNT + EFFECT_COUNT + AUDIO_COUNT + 4 + ATLAS_COUNT + 4;  // +4 = Swirl/treatcat/Greetz/GIFs (45..48), +ATLAS_COUNT ported lab effects (49..55), +4 Level/Dice/Hourglass/Maze (56..59)
 constexpr int DEBUG_COUNT  = OCELLUS_AUDIO ? 3 : 1;   // dev-only screens; audio off = sensor debug only
 constexpr uint8_t DEBUG_ID = 42;                          // sensor debug -- pinned in every flavor, reached via anim cmd / flash.py --anim (not in the button cycle)
 #if OCELLUS_AUDIO
@@ -105,6 +114,10 @@ static const AnimInfo ANIMS[REGISTRY_COUNT] = {
   {(uint8_t)(ATLAS_BASE+4), "Rose Window",     "effect"},
   {(uint8_t)(ATLAS_BASE+5), "Polar Rose",      "effect"},
   {(uint8_t)(ATLAS_BASE+6), "Fermat Spiral",   "effect"},
+  {LEVEL_ID, "Level", "effect"},         // id 56 -- spirit level (accel)
+  {DICE_ID,  "Dice",  "effect"},         // id 57 -- shake or tap to roll
+  {HOURGLASS_ID, "Hourglass", "effect"}, // id 58 -- a sand timer that obeys gravity
+  {MAZE_ID, "Maze", "effect"},           // id 59 -- tilt a marble through a round maze
   {DEBUG_ID, "Sensor Debug", "debug"},   // the constant, not a literal
 #if OCELLUS_AUDIO
   {AUDIO_DEBUG_ID, "Audio Debug", "debug"},

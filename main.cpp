@@ -40,6 +40,11 @@
 #include "vga_font.h"
 #include "vga_draw.h"
 #include "nfo_crawl.h"   // pulls in nfo.h
+#include "level.h"
+#include "dice.h"
+#include "finger_gaze.h"
+#include "hourglass.h"
+#include "maze.h"
 #if OCELLUS_AUDIO
 #include <WiFi.h>
 #include <esp_now.h>
@@ -68,6 +73,11 @@ static int gBatSimMv = 0;              // {"cmd":"batsim","mv":N} override for b
 
 void renderSlideshow(uint32_t now);
 static void greetzOnEnter();           // defined near renderGreetz; onAnimEnter calls it on entry
+static void levelOnEnter();            // defined near renderLevel; onAnimEnter calls it on entry
+static void diceOnEnter();             // defined near renderDice; onAnimEnter calls it on entry
+static void hourglassOnEnter();        // defined near renderHourglass; onAnimEnter calls it on entry
+static void mazeOnEnter();             // defined near renderMaze; onAnimEnter calls it on entry
+extern volatile bool gDiceRollReq;     // defined with the other cross-task flags; the bench `roll` command sets it
 static void gifRelease();              // defined near renderGif; onAnimEnter frees the decoder on exit
 static void carouselOverlay();          // defined above loop(); draws the carousel name strip
 static void profDump();                 // defined beside profTick; {"cmd":"prof"} dumps the per-id table
@@ -133,7 +143,8 @@ volatile bool gSlideUploading = false;   // true while a slide upload is mid-fli
 volatile bool gSlidesDirty = true;       // set when slide set changes; renderSlideshow re-scans (Task 6)
 static bool gFbUnchanged = false;        // renderer proved this frame wrote nothing (slideshow dwell/fade,
                                          // GIF frame not due, QR already painted) -> loop skips the ~14ms flush
-static bool gQrDirty = true;             // QR must repaint: mode entry, any config `set`, rotation change, splash
+static bool gStaticDirty = true;         // a static-frame mode (QR, Dice at rest) must repaint: mode entry, any config
+                                         // `set`, rotation change, splash. Only the current mode's renderer reads it.
 static uint32_t gSlideRxMs = 0;          // last slide-command timestamp (upload watchdog)
 // GIF player (id GIF_ID). Same shape as the slide plumbing above, with one difference that drives
 // everything: clips are keyed by NAME, not index, because `flash.py --gifs SET` writes a whole set
@@ -186,6 +197,7 @@ static const int SLIDE_FADE_STEPS = 8;
 void triggerRareEvent(int which);   // defined after the EyeEvent enum; bench trigger below
 void benchEyeMood(const std::string& line);   // {"cmd":"eyemood"} / {"cmd":"jostle"}: defined after gTemper
 void benchJostle(const std::string& line);
+void benchMazeLevel(const std::string& line);   // {"cmd":"mazelevel","n":N}: defined with renderMaze
 
 // --- Animation carousel (spec 2026-08-01) -------------------------------------------------
 // Waveshare-only: it is the only board with a touch panel. The S3-Zero's encoder already does
@@ -224,6 +236,8 @@ void pollConfigSerial() {
       }
       if (g_rxbuf.find("\"cmd\":\"eyemood\"") != std::string::npos) { benchEyeMood(g_rxbuf); g_rxbuf.clear(); continue; }   // {"cmd":"eyemood","m":"shy"}
       if (g_rxbuf.find("\"cmd\":\"jostle\"") != std::string::npos) { benchJostle(g_rxbuf); g_rxbuf.clear(); continue; }    // {"cmd":"jostle","kind":"shake|poke"}
+      if (g_rxbuf.find("\"cmd\":\"mazelevel\"") != std::string::npos) { benchMazeLevel(g_rxbuf); g_rxbuf.clear(); continue; }
+      if (g_rxbuf.find("\"cmd\":\"roll\"") != std::string::npos) { gDiceRollReq = true; Serial.println("{\"type\":\"roll\"}"); g_rxbuf.clear(); continue; }   // {"cmd":"roll"}: bench roll for Dice (id 57); other modes ignore it
       if (g_rxbuf.find("\"cmd\":\"bat\"") != std::string::npos) {   // {"cmd":"bat"} -> battery millivolts; closing quote keeps it from matching inside "cmd":"batsim"/"batlog"
         Serial.printf("{\"type\":\"bat\",\"mv\":%d,\"ema\":%d,\"prev\":%d,\"usb\":%s,\"chg\":%s}\n",
                       readBatteryMv(), gBatt.emaMv(), gBatt.prevSampleMv(),
@@ -300,7 +314,7 @@ void pollConfigSerial() {
       }
       // Even a corrupted set line usually keeps its head intact (drops hit the tail), so the
       // window opens for the retry too -- which is the attempt the hold exists to protect.
-      if (g_rxbuf.find("\"set\"") != std::string::npos) { gCfgSetMs = millis(); gQrDirty = true; }   // any set may have replaced qrBits
+      if (g_rxbuf.find("\"set\"") != std::string::npos) { gCfgSetMs = millis(); gStaticDirty = true; }   // any set may have replaced qrBits
       bool changed = false; int animSel = -1;
       std::string resp = handleLine(g_rxbuf, gConfig, changed, &animSel, saveConfig);
       if (changed) applyConfig();   // persist happens inside handleLine so a failed NVS write answers err, not a clean echo
@@ -424,7 +438,7 @@ uint8_t gAppliedRot = 0;
 // Every setRotation goes through here. Screens that lock an orientation (the debug screens, Fluid) are
 // asking for one relative to the mount, not to the panel's native axes -- so the offset has to be added
 // at every site, not just in applyConfig().
-static inline void setPanelRotation(uint8_t r) { if (r != gAppliedRot) gQrDirty = true; gAppliedRot = r; gfx->setRotation((r + kBaseRotation) & 3); }
+static inline void setPanelRotation(uint8_t r) { if (r != gAppliedRot) gStaticDirty = true; gAppliedRot = r; gfx->setRotation((r + kBaseRotation) & 3); }
 
 // --- RTC MEMORY & MODES ---
 RTC_DATA_ATTR uint8_t currentAnimId = 0;   // flat registry id 0-55 (holes at 42-44); RTC so `resume` survives deep-sleep
@@ -492,6 +506,7 @@ EyeMood eyeMood = MOOD_CALM;                   // the mood on screen this frame 
 EyeMood eyeMoodBase = MOOD_CALM;               // the personality it returns to after a reactive mood
 bool eyeBlinkRequest = false;                  // punctuation blink requested by the motion state machine
 uint32_t pauseStartTime = 0;
+static FingerGaze gFingerGaze;                 // a finger on the panel: gaze, petting (finger_gaze.h)
 uint32_t nextMicroSaccade = 0, microUntil = 0;
 int microDx = 0, microDy = 0, scanDir = 1;
 bool microUsedThisPause = false;
@@ -510,6 +525,10 @@ volatile uint32_t g_touchTapCount = 0;   // touch taps in eye modes; loop() feed
 EyeTemper gTemper;                   // the eye's memory of being jostled (eye_temper.h); loop() only
 volatile bool     g_shakeReq = false;
 volatile uint32_t g_disturbGen = 0;
+volatile bool     gDiceRollReq = false;   // a touch tap in Dice (set in sensorReadTask, flag-only; renderDice rolls)
+volatile bool     gLevelZeroReq = false;  // a touch tap in Level (flag-only; renderLevel zeroes)
+volatile bool     gHourglassTapReq = false;   // a touch tap in Hourglass (flag-only; renderHourglass refills)
+volatile bool     gMazeNewReq = false;        // a touch tap in Maze (flag-only; renderMaze deals a new maze)
 // TEMP INSTRUMENTATION -- REVERT ME: why do side taps appear to do nothing?
 volatile int8_t  g_dbgTapDx = 0, g_dbgTapDy = 0;   // last TapDir applyEyeTap computed
 volatile int16_t g_dbgTapTarX = -1, g_dbgTapTarY = -1;  // the target it set
@@ -1109,9 +1128,16 @@ static bool animWantsFlip(uint8_t id) {
 }
 
 // Re-init per-animation state when an animation becomes active.
+// Modes whose physics reads screen gravity at rotation 0: auto-flip would jerk the disc, fight the sim,
+// or turn the bubble, the sand and the marble the wrong way.
+static bool animLocksRotation(uint8_t id) {
+  return id == YINYANG_ID || id == FLUID_ID || id == LEVEL_ID || id == HOURGLASS_ID || id == MAZE_ID;
+}
+
 void onAnimEnter(uint8_t id) {
+  gFingerGaze = FingerGaze{};   // a finger that left with the old mode (a swipe out) is not on this one
   clipHoldClear();   // a hold must never outlive its mode (esp. the global auto-cycle gate)
-  gQrDirty = true;   // any mode entry invalidates the QR flush skip (the FB holds the prior mode's pixels)
+  gStaticDirty = true;   // any mode entry invalidates a static-frame skip (the FB holds the prior mode's pixels)
   ensureRadio(isAudioMode(id));
   // NO imuGyroEnable() here: onAnimEnter runs in loop(), and that call writes CTRL7 over I2C --
   // a second task on the bus, which is the panic this whole snapshot scheme exists to remove.
@@ -1127,6 +1153,10 @@ void onAnimEnter(uint8_t id) {
   if (id == EYE_COUNT) { for (int i = 0; i < 24; i++) initMatrixColumn(i); assignMatrixNameCols(); }  // Matrix (first effect): fresh columns + name columns
   if (id == PIPES_ID) g_pipesReset = true;                                // clear stale frame from the prior effect
   if (id == FLUID_ID) resetFluid();                                       // fresh liquid on entry
+  if (id == LEVEL_ID) levelOnEnter();                                     // bubble starts centred and floats to its rest
+  if (id == DICE_ID) diceOnEnter();                                       // a shake or tap from before entry does not roll
+  if (id == HOURGLASS_ID) hourglassOnEnter();                             // the sand waited while the mode was off screen
+  if (id == MAZE_ID) mazeOnEnter();                                       // the game in progress carries on
   if (id == TREATCAT_ID) treatcatOnEnter();   // drop a stale tap + any in-progress fortune (keeps the endless treat count)
   if (id == GREETZ_ID) greetzOnEnter();       // fresh shuffle + offset on every entry
 #if OCELLUS_AUDIO
@@ -1141,7 +1171,7 @@ void onAnimEnter(uint8_t id) {
 #if OCELLUS_AUDIO
   else if (id == AUDIO_DEBUG_ID || id == WATERFALL_ID) setPanelRotation(2);  // same lock, flipped: rotation 0 reads upside-down on the Waveshare board
 #endif
-  else if (id == YINYANG_ID || id == FLUID_ID) setPanelRotation(0);      // lock the frame: auto-flip would jerk the disc / fight the sim
+  else if (animLocksRotation(id)) setPanelRotation(0);                   // lock the frame (animLocksRotation)
   else                           setPanelRotation(imuRotation());        // everyone else ENTERS at true gravity; animWantsFlip decides
                                                                          // whether it keeps tracking (loop) or holds this frame for good
 #if OCELLUS_AUDIO
@@ -1302,17 +1332,20 @@ void sensorReadTask(void *pvParameters) {
     if (tg != TOUCH_NONE) { g_lastGesture = (int)tg; g_lastGestureMs = millis(); }  // for the sensor-debug screen
     switch (tg) {
       case TOUCH_SWIPE_UP:
+        if (currentAnimId < EYE_COUNT && fingerGazeWasPet(touchLastHoldMs)) break;   // a stroke, not a swipe
         gCarouselReq = true;                    // flag-only; loop() builds the list and opens it
         lastInteractionTime = millis();
         break;
       // Swipe LEFT advances, matching Carousel::drag() (finger left = list forward) and every
       // physical carousel: the content follows the finger, so the NEXT id comes in from the right.
       case TOUCH_SWIPE_LEFT:                    // next enabled anim (mirrors singleClick)
+        if (currentAnimId < EYE_COUNT && fingerGazeWasPet(touchLastHoldMs)) break;   // a stroke, not a swipe
         if (gCarouselOpen) break;               // the carousel owns the horizontal axis while it is up:
         g_pendingAnim = nextFavorite(gConfig.favoritesMask, animBase());   // a drag ends in a swipe on release,
         lastInteractionTime = millis();                                    // which would jump one step PAST the flick
         break;
       case TOUCH_SWIPE_RIGHT:                   // previous enabled anim
+        if (currentAnimId < EYE_COUNT && fingerGazeWasPet(touchLastHoldMs)) break;   // a stroke, not a swipe
         if (gCarouselOpen) break;
         g_pendingAnim = prevFavorite(gConfig.favoritesMask, animBase());
         lastInteractionTime = millis();
@@ -1324,8 +1357,12 @@ void sensorReadTask(void *pvParameters) {
           int tx = touchLastX, ty = touchLastY;
           tx = tx < 0 ? 0 : (tx > 239 ? 239 : tx); ty = ty < 0 ? 0 : (ty > 239 ? 239 : ty);
           gTreatTap = (1u << 31) | ((uint32_t)tx << 12) | (uint32_t)ty;
-        } else if (currentAnimId < EYE_COUNT) { isJittering = true; jitterEndTime = millis() + 500; g_touchTapCount++; }
+        } else if (currentAnimId < EYE_COUNT) { if (!fingerGazeWasPet(touchLastHoldMs)) { isJittering = true; jitterEndTime = millis() + 500; g_touchTapCount++; } }   // the end of a pet is not a poke
         else if (currentAnimId == GIF_ID || currentAnimId == SLIDESHOW_ID) gClipNextReq = true;  // flag-only; loop() advances
+        else if (currentAnimId == DICE_ID) gDiceRollReq = true;                                  // flag-only; renderDice rolls
+        else if (currentAnimId == LEVEL_ID) gLevelZeroReq = true;                                // flag-only; renderLevel zeroes
+        else if (currentAnimId == HOURGLASS_ID) gHourglassTapReq = true;                         // flag-only; renderHourglass refills
+        else if (currentAnimId == MAZE_ID) gMazeNewReq = true;                                   // flag-only; renderMaze deals a new maze
         break;
       case TOUCH_SWIPE_DOWN:
         // Mode-scoped: only these two modes claim swipe-down, so the gesture stays free for the
@@ -1478,7 +1515,7 @@ void multiClick() {
                   : (base == TREATCAT_ID) ? GREETZ_ID                   // 46 -> 47
                   : (base == GREETZ_ID) ? GIF_ID                        // 47 -> 48
                   : (base == GIF_ID) ? ATLAS_BASE                       // 48 -> 49 (first ported effect)
-                  : (base >= ATLAS_BASE) ? (base + 1 < ANIM_COUNT ? (uint8_t)(base + 1) : EYE_COUNT)  // 49..54 -> +1; 55 wraps to Matrix
+                  : (base >= ATLAS_BASE) ? (base + 1 < ANIM_COUNT ? (uint8_t)(base + 1) : EYE_COUNT)  // 49..58 -> +1; 59 (Maze) wraps to Matrix
                   : (uint8_t)(EYE_COUNT + ((base - EYE_COUNT + 1) % EFFECT_COUNT));
   }
 }
@@ -2153,6 +2190,9 @@ void setup() {
   Serial.printf("[boot] cpu %lu MHz rot=%u imu=%d/%u tch=%d/%u\n", (unsigned long)getCpuFrequencyMhz(),
                 (unsigned)gAppliedRot, (int)imuPresent, (unsigned)imuProbeTries,
                 (int)touchPresent, (unsigned)touchProbeTries);   // rot is the gravity seed the splash drew at
+  // That seed overrode the boot mode's own lock, which onAnimEnter applied before imuBegin(): put it
+  // back, or a unit started upside down runs Fluid, Level, Hourglass or Maze with gravity reversed.
+  if (imuPresent && animLocksRotation(currentAnimId)) setPanelRotation(0);
 }
 
 // DOOM corridor tube, drawn with a vertical pixel offset (yOff) so the trap-door drop can pan between
@@ -2400,8 +2440,8 @@ void renderSlideshow(uint32_t now) {
 // zone 2 modules (bump toward 4 if scanning proves flaky). Static frame; loop()'s fillScreen(BLACK)
 // leaves everything outside the white field dark.
 void renderQR() {
-  if (!gQrDirty) { gFbUnchanged = true; return; }   // static frame: repaint only on entry / set / rotation / splash
-  gQrDirty = false;
+  if (!gStaticDirty) { gFbUnchanged = true; return; }   // static frame: repaint only on entry / set / rotation / splash
+  gStaticDirty = false;
   canvas->fillScreen(BLACK);   // owns its clear (QR_ID is in loop()'s no-clear list so the skip path holds the frame)
   int size = gConfig.qrSize;
   bool ok = size >= 21 && (int)gConfig.qrBits.size() >= ((size * size + 7) / 8) * 2;  // codec clamps size; short bits = truncated save
@@ -4106,6 +4146,7 @@ void drawEyelids(uint32_t now, int cx, int cy, int LR, bool square = false) {  /
   // Pick a new expression aperture every few seconds; special states only bias the same lids.
   if (nextExpr == 0) nextExpr = now + random(2000, 5000);       // hold normal briefly after boot
   if (isJittering) { topTar = 26; botTar = 12; topShape = botShape = LID_ARCH; nextExpr = now + random(1200, 2500); }
+  else if (fingerGazePetted(gFingerGaze, now)) { topTar = 28; botTar = 116; topShape = LID_ARCH; botShape = LID_SMILE; nextExpr = now + 800; }   // petted: the smile
   else if (eyeEvent == EV_DROWSY) { topTar = 72; botTar = 34; topShape = botShape = LID_ARCH; nextExpr = now + random(1800, 3200); }
   else if (eyeEvent == EV_SCAN) { topTar = 30; botTar = 10; topShape = botShape = LID_ARCH; nextExpr = now + random(1000, 2400); }
   else if (eyeEvent == EV_SQUINT) { topTar = 52; botTar = 36; topShape = botShape = LID_ARCH; nextExpr = now + random(1200, 2400); }  // ~12% aperture slit
@@ -4246,8 +4287,29 @@ static void drawBloodshot(int cx, int cy, int R, uint8_t alpha, uint32_t seed) {
   }
 }
 
+// Look at my finger (finger_gaze.h). Called from the wander branch only, so the eye events and the
+// tap jitter keep priority; the carousel owns the finger while it is open.
+static bool fingerGazeFollow(uint32_t now) {
+  uint32_t snap = gTouchSnap;   // ONE read: down/x/y must come from the same sample
+  bool down = touchSnapDown(snap) && !gCarouselOpen;
+  switch (fingerGazeStep(gFingerGaze, down, touchSnapX(snap), touchSnapY(snap), now, curX, curY)) {
+    case FG_FOLLOW:
+      lastInteractionTime = now;   // bounded: fingerGazeStep lets go of a down bit held 30 s
+      if (fingerGazeHeldMs(gFingerGaze, now) >= PET_SOOTHE_MS) gTemper.soothe();   // petting calms a scared or annoyed eye
+      return true;
+    case FG_RELEASED:              // linger where the finger left, blink, then wander on
+      tarX = curX; tarY = curY;
+      eyeState = PAUSING; pauseStartTime = now; stateEndTime = now + 700;
+      eyeBlinkRequest = true;
+      return true;
+    default:
+      return false;
+  }
+}
+
 void renderEye(int theme, uint32_t now) {
     eyeMood = resolveMood(eyeMoodBase, gTemper.state(now));    // scared/annoyed override the personality
+    if (fingerGazePetted(gFingerGaze, now)) eyeMood = MOOD_CHEERFUL;   // petted: cheerful while the finger stays
     static EyeMood shownMood = MOOD_COUNT;                       // one line per change: the panel cannot show
     if (eyeMood != shownMood) {                                 // 1 or 2 pokes; a log can (and an entry's personality, if new)
       Serial.printf("[eye] mood %s\n", moodName(eyeMood)); shownMood = eyeMood;
@@ -4301,6 +4363,7 @@ void renderEye(int theme, uint32_t now) {
       else               { curY = 150 - (int)((t - (MICRO_MS - 500)) * 30 / 500); curX = 120; }  // wake: rise to center
     }
     else if (isJittering) { if ((int32_t)(now - jitterEndTime) > 0) isJittering = false; else { curX = 120 + random(-40, 40); curY = 120 + random(-40, 40); } }
+    else if (fingerGazeFollow(now)) { /* the gaze is on the finger */ }
     else {
       if (eyeState == MOVING) {
         float dx = tarX - curX, dy = tarY - curY, dist = sqrt(dx*dx + dy*dy);
@@ -4681,6 +4744,162 @@ void renderFluid(uint32_t /*now*/) {        // no IMU: static resting puddle in 
   }
 }
 #endif
+
+// --- Level (registry id 56 = LEVEL_ID) --------------------------------------------------------------------
+// Spirit level, logic and drawing in level.h. Board-agnostic like the sensor screen: with no IMU it shows
+// a centred bubble and "no IMU". Rotation is locked to 0 on entry, so screenGravity reads true.
+// A tap on the flat view zeroes it (level.h Zero, kept in NVS): one tap on a level surface, or a second
+// tap after half a turn on the same spot, which cancels the surface's own tilt.
+static level::State gLevel;
+static level::Zero gLevelZero;
+static bool gLevelZeroLoaded = false;
+static uint32_t gLevelLastMs = 0, gLevelNoteUntil = 0;
+static const char* gLevelNote = nullptr;
+static void levelOnEnter() {
+  gLevel = level::State{}; gLevelLastMs = 0; gLevelZeroReq = false;
+  if (!gLevelZeroLoaded) { levelZeroLoad(gLevelZero.ox, gLevelZero.oy); gLevelZeroLoaded = true; }
+}
+void renderLevel(uint32_t now) {
+  int16_t ax, ay, az;
+  float gx = 0, gy = 0, gz = 1;
+  bool have = imuPresent && imuLatestAccel(&ax, &ay, &az);
+  if (have) {
+    screenGravity(ax, ay, gx, gy); gz = (float)az / ACCEL_COUNTS_PER_G;
+    gx -= gLevelZero.ox; gy -= gLevelZero.oy;      // the chip's own offset, from zeroing
+  }
+  float dt = gLevelLastMs ? (float)(now - gLevelLastMs) * 0.001f : 0.0f;   // first frame cannot inherit a mode-switch gap
+  gLevelLastMs = now;
+  level::step(gLevel, gx, gy, gz, dt);
+  if (gLevelZeroReq) {
+    gLevelZeroReq = false;
+    const char* note = "lay it flat";
+    if (have && !gLevel.edge) {
+      bool second = level::zeroAwaitingFlip(gLevelZero, now);
+      float ox = gLevelZero.ox, oy = gLevelZero.oy;
+      if (level::zeroTap(gLevelZero, gLevel.fx + ox, gLevel.fy + oy, now)) {   // the raw reading: undo the old zero
+        gLevel.fx -= gLevelZero.ox - ox; gLevel.fy -= gLevelZero.oy - oy;     // keep the readout's filter in the new frame
+        levelZeroSave(gLevelZero.ox, gLevelZero.oy);
+        Serial.printf("[level] zero %s %.4f %.4f g\n", second ? "flip" : "tap", gLevelZero.ox, gLevelZero.oy);
+        note = "zeroed";
+      } else {
+        note = "too tilted";
+      }
+    }
+    gLevelNote = note; gLevelNoteUntil = now + 2000;
+  }
+  const char* note = (int32_t)(gLevelNoteUntil - now) > 0 ? gLevelNote
+                   : (!gLevel.edge && level::zeroAwaitingFlip(gLevelZero, now)) ? "turn 180\xF8, tap" : nullptr;
+  level::render(canvas->getFramebuffer(), gLevel, gLevel.fx, gLevel.fy, gLevel.fz, have, note);
+}
+
+// --- Dice (registry id 57 = DICE_ID) ---------------------------------------------------------------------
+// A d6, logic and drawing in dice.h. A shake reaches it as g_disturbGen (like Boids and Starfield), a
+// touch tap as gDiceRollReq. The face comes from esp_random(), never from the motion.
+// At rest the frame is static, so it is drawn once and then held like QR's (gStaticDirty, gFbUnchanged).
+static dice::State gDice;
+static uint32_t gDiceLastMs = 0, gDiceGen = 0;
+static bool gDiceWasRolling = false;
+static void diceOnEnter() { gDiceLastMs = 0; gDiceGen = g_disturbGen; gDiceRollReq = false; }
+void renderDice(uint32_t now) {
+  if (gDiceGen != g_disturbGen || gDiceRollReq) {
+    gDiceGen = g_disturbGen; gDiceRollReq = false;
+    dice::roll(gDice, esp_random(), esp_random());
+  }
+  float dt = gDiceLastMs ? (float)(now - gDiceLastMs) * 0.001f : 0.0f;
+  gDiceLastMs = now;
+  dice::step(gDice, dt);
+  bool rolling = dice::rolling(gDice);
+  if (!rolling && !gDiceWasRolling && !gStaticDirty) { gFbUnchanged = true; return; }   // the rest frame is already drawn
+  gStaticDirty = false; gDiceWasRolling = rolling;
+  dice::render(canvas->getFramebuffer(), gDice);
+}
+
+// --- Hourglass (registry id 58 = HOURGLASS_ID) ------------------------------------------------------------
+// A sand timer, logic and drawing in hourglass.h. Screen gravity decides which bulb drains (rotation is
+// locked to 0, as for Level). Off screen the sand waits: nothing steps it. A frame with nothing moving
+// (empty, or lying down) is drawn once and held, like Dice at rest.
+static hourglass::State gHourglass;
+static uint32_t gHourglassLastMs = 0;
+static bool gHourglassWasMoving = false;
+static void hourglassOnEnter() { gHourglassLastMs = 0; gHourglassTapReq = false; }
+void renderHourglass(uint32_t now) {
+  int16_t ax, ay, az;
+  float gx = 0, gy = 1;                            // no IMU: upright
+  if (imuPresent && imuLatestAccel(&ax, &ay, &az)) screenGravity(ax, ay, gx, gy);
+  if (gHourglassTapReq) { gHourglassTapReq = false; hourglass::tap(gHourglass); gStaticDirty = true; }
+  float dt = gHourglassLastMs ? (float)(now - gHourglassLastMs) * 0.001f : 0.0f;
+  gHourglassLastMs = now;
+  int8_t down = gHourglass.down;
+  hourglass::step(gHourglass, gy, dt, now);
+  bool moving = gHourglass.flowing || gHourglass.done;
+  if (gHourglass.down != down) gStaticDirty = true;  // turned over while still: the label turns too
+  if (!moving && !gHourglassWasMoving && !gStaticDirty) { gFbUnchanged = true; return; }
+  gStaticDirty = false; gHourglassWasMoving = moving;
+  hourglass::render(canvas->getFramebuffer(), gHourglass, now, esp_random());
+}
+
+// --- Maze (registry id 59 = MAZE_ID) ----------------------------------------------------------------------
+// A round labyrinth, logic and drawing in maze.h. The maze stays in the framebuffer: it is drawn whole
+// on a new game or when gStaticDirty says something else drew over it, and each frame after that only
+// repaints the marble's old box, the marble and the centre eye. A marble at rest holds the frame.
+// Solving shows the time for 3 s, then deals a new maze; a tap deals one at once. Every 3 solves the maze
+// grows (maze::levelFor), up to 7 rings. The marble starts in the outer cell farthest from the goal.
+static maze::Maze gMaze;
+static maze::Ball gBall;
+static bool gMazeReady = false;
+static uint32_t gMazeLastMs = 0, gMazeSolvedMs = 0;
+static uint32_t gMazeSolves = 0;                   // RAM only: a power-off starts again at the smallest maze
+static float gMazePlayS = 0;                       // seconds on screen in this game: time in other modes does not count
+static float gBallDrawnX = 1e9f, gBallDrawnY = 1e9f;
+static void mazeNew() {
+  maze::generate(gMaze, esp_random(), maze::LAYOUTS[maze::levelFor(gMazeSolves)]);
+  maze::place(gMaze, gBall, maze::farthestStart(gMaze));
+  gMazePlayS = 0; gMazeSolvedMs = 0; gStaticDirty = true;
+}
+// {"cmd":"mazelevel","n":N}: bench jump to maze size N (0 = smallest), dealt at once if Maze is showing.
+void benchMazeLevel(const std::string& line) {
+  size_t at = line.find("\"n\":");
+  int n = at == std::string::npos ? 0 : atoi(line.c_str() + at + 4);
+  n = n < 0 ? 0 : n >= maze::LEVELS ? maze::LEVELS - 1 : n;
+  gMazeSolves = (uint32_t)n * maze::SOLVES_PER_LEVEL;
+  if (currentAnimId == MAZE_ID) gMazeNewReq = true; else gMazeReady = false;   // else: dealt on the next entry
+  Serial.printf("{\"type\":\"mazelevel\",\"n\":%d}\n", n);
+}
+static void mazeOnEnter() { gMazeLastMs = 0; gMazeNewReq = false; if (!gMazeReady) { mazeNew(); gMazeReady = true; } }
+void renderMaze(uint32_t now) {
+  uint16_t* fb = canvas->getFramebuffer();
+  if (gMazeNewReq || (gMazeSolvedMs && now - gMazeSolvedMs >= 3000)) { gMazeNewReq = false; mazeNew(); }
+  int16_t ax, ay, az;
+  float gx = 0, gy = 0;
+  if (imuPresent && imuLatestAccel(&ax, &ay, &az)) screenGravity(ax, ay, gx, gy);
+  float dt = gMazeLastMs ? (float)(now - gMazeLastMs) * 0.001f : 0.0f;
+  gMazeLastMs = now;
+  bool justSolved = false;
+  if (!gMazeSolvedMs) {
+    gMazePlayS += dt;
+    maze::step(gMaze, gBall, gx, gy, dt);
+    if (maze::solved(gMaze, gBall)) { gMazeSolvedMs = now; justSolved = true; gMazeSolves++; }   // a tap's new maze never counts
+  }
+  if (gStaticDirty) {
+    gStaticDirty = false;
+    maze::drawMaze(fb, gMaze);
+  } else if (!justSolved && fabsf(gBall.x - gBallDrawnX) < 0.1f && fabsf(gBall.y - gBallDrawnY) < 0.1f) {
+    gFbUnchanged = true;                           // the marble has not moved: hold the frame
+    return;
+  } else {
+    int bx = maze::CX + (int)gBallDrawnX, by = maze::CY + (int)gBallDrawnY, r = (int)gMaze.lay.ballR + 2;
+    maze::restore(fb, gMaze, bx - r, by - r, bx + r + 1, by + r + 1);
+  }
+  maze::drawBall(fb, gMaze, gBall);
+  maze::drawEye(fb, gBall);
+  gBallDrawnX = gBall.x; gBallDrawnY = gBall.y;
+  if (gMazeSolvedMs) {
+    uint32_t s = (uint32_t)gMazePlayS;
+    char buf[24]; snprintf(buf, sizeof buf, "solved %u:%02u", (unsigned)(s / 60), (unsigned)(s % 60));
+    maze::label(fb, maze::CY + 30, buf);
+    if (maze::LAYOUTS[maze::levelFor(gMazeSolves)].rings > gMaze.lay.rings) maze::label(fb, maze::CY + 50, "bigger maze next");
+  }
+}
 
 // --- Sensor debug (registry id 42 = DEBUG_ID) ------------------------------------------------------------
 // Dev screen: raw accel/gyro/battery/touch + an arrow pointing where the fluid computes "down".
@@ -5690,7 +5909,7 @@ void loop() {
       if (gCarouselOpen) { carouselBandFree(); gCarouselOpen = false; }
       // gGifsDirty too: GIF disposal frames composite over the prior frame, so a mid-clip splash
       // otherwise leaves them painting over black until the clip loops (dirty closes/reopens it).
-      batterySplash(); gSlidesDirty = true; gQrDirty = true; gGifsDirty = true;
+      batterySplash(); gSlidesDirty = true; gStaticDirty = true; gGifsDirty = true;
     }
   }
 
@@ -5911,12 +6130,12 @@ void loop() {
   if (gCarouselOpen) carouselBandRestore();   // undo last frame's strip BEFORE the renderer runs
 #endif
   if (id == PIPES_ID || id == SLIDESHOW_ID || id == BOIDS_ID || id == SWIRL_ID || id == TREATCAT_ID ||
-      id == GIF_ID || id == QR_ID || (id >= ATLAS_BASE && id < ANIM_COUNT)) {
+      id == GIF_ID || id == QR_ID || (id >= ATLAS_BASE && id < ATLAS_END) || id == LEVEL_ID || id == DICE_ID || id == HOURGLASS_ID || id == MAZE_ID) {
     // no clear: pipes accumulate; slideshow keeps its blitted slide resident (loaded on change
     // only); boids fades its own trail (fadeFrame) instead of hard-clearing; swirl's upscale
     // writes every pixel; the GIF player needs frame persistence for disposal modes; QR clears
     // itself on repaint and holds the frame otherwise (flush skip); the atlas
-    // effects self-cover (blitUp writes every pixel; the draw effects fillScreen their own bg)
+    // effects self-cover (blitUp writes every pixel; the draw effects fillScreen their own bg); Level, Dice and Hourglass write every pixel; Maze keeps its maze in the frame and repaints what moved
   } else {
     canvas->fillScreen(BLACK);
   }
@@ -5928,7 +6147,11 @@ void loop() {
   else if (id == TREATCAT_ID)             renderTreatcat(now);      // id 46: interactive treat cat
   else if (id == GREETZ_ID)               renderGreetz(now);        // id 47: greetz scroller
   else if (id == GIF_ID)                  renderGif(now);           // id 48: animated GIFs off LittleFS
-  else if (id >= ATLAS_BASE && id < ANIM_COUNT) renderAtlas(id - ATLAS_BASE, now);   // ids 49..55: ported lab effects (before the AUDIO_BASE catch-all)
+  else if (id >= ATLAS_BASE && id < ATLAS_END) renderAtlas(id - ATLAS_BASE, now);   // ids 49..55: ported lab effects (before the AUDIO_BASE catch-all)
+  else if (id == LEVEL_ID)                renderLevel(now);         // id 56: spirit level
+  else if (id == DICE_ID)                 renderDice(now);          // id 57: shake or tap to roll
+  else if (id == HOURGLASS_ID)            renderHourglass(now);     // id 58: sand timer
+  else if (id == MAZE_ID)                 renderMaze(now);          // id 59: tilt maze
   else if (id == DEBUG_ID)                renderSensorDebug(now);   // id 42: dev sensor screen
 #if OCELLUS_AUDIO
   else if (id == AUDIO_DEBUG_ID)          renderAudioDebug(now);    // id 43: dev ESP-NOW/audio telemetry
