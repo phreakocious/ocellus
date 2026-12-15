@@ -143,11 +143,13 @@ come (`maze.h`, `test/test_maze`).
 - The marble starts in the outer cell farthest from the goal along the maze, not a random one. That
   makes the way home 1.8x as long on average (5 rings: 22 to 40 cells, 1000 seeds).
 - A steered marble (the GIF preview's BFS steering, at most 0.45 g) solved 200 of 200 seeds at each
-  size, in 36, 44 and 55 s on average. It solved none with a marble too big for the gaps, and all with
+  size, in 33, 40 and 50 s on average (at the current speed). It solved none with a marble too big for the gaps, and all with
   only 1.1 px of slack, so the physics does not set the cap. The 3 px rule is a guess at what a hand
   can do.
-- The marble rolls on gravity, with friction and a top speed, in substeps of 1/240 s. Each substep
-  moves it under a wall's thickness, so it cannot pass through one. Hitting a wall bounces it back
+- The marble rolls on gravity (875 px/s^2 per g), with friction and a top speed (275 px/s), in
+  substeps of 1/300 s. Each substep moves it under a px, well under a wall's thickness (2.6 px), so it
+  cannot pass through one. The owner played 7 rings on F at 700 and 220 and found it "a touch too
+  slow"; all three were scaled by 1.25. Hitting a wall bounces it back
   30%; resting against one does not, so it lies still instead of buzzing.
 - One wall test serves both the drawing and the collisions, so what you see is what stops the marble.
 - Reach the centre and the time shows for 3 s; then a new maze. A tap deals a new maze at once.
@@ -157,8 +159,8 @@ come (`maze.h`, `test/test_maze`).
 
 Limits: no sound or haptics at the goal; the full draw is still a two-frame hitch.
 
-To check on hardware: the feel. Is 700 px/s^2 per g too fast or too slow on the real panel? And is
-7 rings, with 3 px of slack, playable by hand or only by the solver?
+To check on hardware: the feel at 875 and 275. At the old 700 and 220, 7 rings played "pretty good"
+by hand.
 
 ## Proposed, not built
 

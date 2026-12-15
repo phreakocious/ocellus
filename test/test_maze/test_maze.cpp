@@ -209,11 +209,12 @@ static Maze openMaze() {                            // the rim only, no inner wa
 void test_a_stalled_frame_moves_the_marble_a_little() {
   Maze m = openMaze();
   Ball b; b.x = 0; b.y = -60;
-  step(m, b, 0, 1, 5.0f);                             // counts as 0.1 s: about 3.5 px of fall
-  TEST_ASSERT_TRUE(b.y + 60 < 4.0f);
+  step(m, b, 0, 1, 5.0f);                             // counts as 0.1 s: under ACCEL * 0.1^2 / 2 of fall
+  TEST_ASSERT_TRUE(b.y + 60 < ACCEL * 0.01f * 0.5f);
 }
 
-void test_the_marble_has_a_top_speed() {             // what keeps each substep under a wall's thickness
+void test_the_marble_has_a_top_speed() {
+  TEST_ASSERT_TRUE(MAX_V / SUBSTEP_HZ < 1.0f);         // under a px per substep: a wall is 2.6 px thick             // what keeps each substep under a wall's thickness
   Maze m = openMaze();
   Ball b; b.x = -100; b.y = 0;
   float top = 0;

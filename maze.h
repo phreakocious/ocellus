@@ -17,9 +17,10 @@ constexpr int RES = 240, CX = 120, CY = 120;
 constexpr int MAX_RINGS = 7, MAX_SECT = 24;
 constexpr float R0 = 18.0f, R_OUT = 114.0f;
 constexpr float WALL = 1.3f;                        // half a wall's thickness
-constexpr float ACCEL = 700.0f;                     // px/s^2 per g of tilt
+constexpr float ACCEL = 875.0f;                     // px/s^2 per g of tilt (700 felt a touch slow on F)
 constexpr float DRAG = 1.5f;                        // 1/s: rolling friction
-constexpr float MAX_V = 220.0f;                     // px/s: under one px per 1/240 s substep, so no wall is skipped
+constexpr float SUBSTEP_HZ = 300.0f;
+constexpr float MAX_V = 275.0f;                     // px/s: under one px per substep, so no wall is skipped
 constexpr float TURN = 6.28318531f;
 
 // A maze size: rings between the goal and the rim, cells per ring (inner to outer, each the same as or
@@ -171,11 +172,11 @@ inline void collide(const Maze& m, Ball& b) {
   }
 }
 
-// One frame of rolling, in substeps of at most 1/240 s. gx, gy: screen gravity in g.
+// One frame of rolling, in substeps of at most 1/SUBSTEP_HZ. gx, gy: screen gravity in g.
 inline void step(const Maze& m, Ball& b, float gx, float gy, float dt) {
   if (!(dt > 0.0f)) return;
   dt = std::min(dt, 0.1f);
-  int n = (int)(dt * 240.0f) + 1; float h = dt / n;
+  int n = (int)(dt * SUBSTEP_HZ) + 1; float h = dt / n;
   for (int i = 0; i < n; i++) {
     b.vx += (gx * ACCEL - DRAG * b.vx) * h; b.vy += (gy * ACCEL - DRAG * b.vy) * h;
     float v = sqrtf(b.vx * b.vx + b.vy * b.vy);
