@@ -2,6 +2,7 @@
 // small eye watches it come. Each maze is carved fresh by a randomized depth-first search over rings of
 // cells. One wall test serves both the drawing and the collisions. Arduino-free like level.h: main.cpp
 // passes screen gravity, a seed and the framebuffer; the native suite passes numbers.
+// The maze grows as the player solves them: LAYOUTS lists the sizes, levelFor() picks one.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -13,28 +14,54 @@
 namespace maze {
 
 constexpr int RES = 240, CX = 120, CY = 120;
-constexpr int RINGS = 5, MAX_SECT = 24;
-constexpr int SECT[RINGS] = {6, 12, 12, 24, 24};   // cells per ring, inner to outer: each ~19 px across
-constexpr float R0 = 18.0f, R_OUT = 114.0f, RING_W = (R_OUT - R0) / RINGS;
+constexpr int MAX_RINGS = 7, MAX_SECT = 24;
+constexpr float R0 = 18.0f, R_OUT = 114.0f;
 constexpr float WALL = 1.3f;                        // half a wall's thickness
-constexpr float BALL_R = 5.0f;
 constexpr float ACCEL = 700.0f;                     // px/s^2 per g of tilt
 constexpr float DRAG = 1.5f;                        // 1/s: rolling friction
 constexpr float MAX_V = 220.0f;                     // px/s: under one px per 1/240 s substep, so no wall is skipped
 constexpr float TURN = 6.28318531f;
 
+// A maze size: rings between the goal and the rim, cells per ring (inner to outer, each the same as or
+// twice the ring inside it), and the marble's radius. Every gap leaves the marble >= 3 px of slack
+// (test_every_gap_fits_the_marble); an 8th ring leaves 1.4 px even with the r4 marble.
+struct Layout { int rings; int sect[MAX_RINGS]; float ballR; };
+constexpr Layout LAYOUTS[] = {
+  {5, {6, 12, 12, 24, 24}, 5.0f},                   // each cell ~19 px across
+  {6, {6, 12, 12, 24, 24, 24}, 5.0f},
+  {7, {6, 12, 12, 24, 24, 24, 24}, 4.0f},           // a 7th ring fits only the smaller marble
+};
+constexpr int LEVELS = sizeof LAYOUTS / sizeof LAYOUTS[0];
+constexpr uint32_t SOLVES_PER_LEVEL = 3;
+inline int levelFor(uint32_t solves) { return (int)std::min<uint32_t>(solves / SOLVES_PER_LEVEL, LEVELS - 1); }
+
 // arc[r][s]: the wall on the inner arc of cell (r, s); for ring 0 that arc fences the goal.
-// radial[r][s]: the wall at angle s/SECT[r] of a turn, between cells s-1 and s of ring r.
-struct Maze { bool arc[RINGS][MAX_SECT]; bool radial[RINGS][MAX_SECT]; };
+// radial[r][s]: the wall at angle s/sect[r] of a turn, between cells s-1 and s of ring r.
+struct Maze {
+  Layout lay; float ringW, invRingW;                // invRingW: wallAt runs once a pixel, and the S3 has no divide
+  bool arc[MAX_RINGS][MAX_SECT]; bool radial[MAX_RINGS][MAX_SECT];
+};
 
 inline uint32_t xs32(uint32_t& x) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x; }
 
+// Call go(r, s) for each cell joined to cell (r, s) by an open wall.
+template <class F> inline void eachOpen(const Maze& m, int r, int s, F go) {
+  const int n = m.lay.sect[r];
+  if (!m.radial[r][(s + 1) % n]) go(r, (s + 1) % n);
+  if (!m.radial[r][s]) go(r, (s + n - 1) % n);
+  if (r > 0 && !m.arc[r][s]) go(r - 1, s * m.lay.sect[r - 1] / n);
+  if (r < m.lay.rings - 1) { int k = m.lay.sect[r + 1] / n; for (int c = s * k; c < s * k + k; c++) if (!m.arc[r + 1][c]) go(r + 1, c); }
+}
+
 // Carve a maze: every cell joined to every other by exactly one path, and one gap into the goal.
-inline void generate(Maze& m, uint32_t seed) {
+inline void generate(Maze& m, uint32_t seed, const Layout& lay = LAYOUTS[0]) {
+  memset(&m, 0, sizeof m);                          // the rows past lay.rings too: the seed alone decides the struct
+  m.lay = lay; m.ringW = (R_OUT - R0) / lay.rings; m.invRingW = 1.0f / m.ringW;
+  const int RINGS = lay.rings; const int* SECT = lay.sect;
   for (int r = 0; r < RINGS; r++) for (int s = 0; s < MAX_SECT; s++) m.arc[r][s] = m.radial[r][s] = true;
   uint32_t x = seed ? seed : 1;
-  bool seen[RINGS][MAX_SECT] = {};
-  int stack[RINGS * MAX_SECT][2], top = 0;
+  bool seen[MAX_RINGS][MAX_SECT] = {};
+  int stack[MAX_RINGS * MAX_SECT][2], top = 0;
   int sr = RINGS - 1, ss = (int)(xs32(x) % SECT[RINGS - 1]);
   seen[sr][ss] = true; stack[top][0] = sr; stack[top][1] = ss; top++;
   while (top) {
@@ -54,6 +81,27 @@ inline void generate(Maze& m, uint32_t seed) {
   m.arc[0][xs32(x) % SECT[0]] = false;              // the way into the goal
 }
 
+// Steps from each cell to the goal through open walls (a BFS from the goal's gap).
+inline void distances(const Maze& m, int16_t d[MAX_RINGS][MAX_SECT]) {
+  for (int r = 0; r < MAX_RINGS; r++) for (int s = 0; s < MAX_SECT; s++) d[r][s] = -1;
+  int q[MAX_RINGS * MAX_SECT][2], head = 0, tail = 0;
+  for (int s = 0; s < m.lay.sect[0]; s++) if (!m.arc[0][s]) { d[0][s] = 0; q[tail][0] = 0; q[tail][1] = s; tail++; }
+  while (head < tail) {
+    int r = q[head][0], s = q[head][1]; head++;
+    eachOpen(m, r, s, [&](int rr, int ss) {
+      if (d[rr][ss] < 0) { d[rr][ss] = (int16_t)(d[r][s] + 1); q[tail][0] = rr; q[tail][1] = ss; tail++; }
+    });
+  }
+}
+
+// The outer-ring cell with the longest way to the goal: where a new game's marble starts.
+inline int farthestStart(const Maze& m) {
+  int16_t d[MAX_RINGS][MAX_SECT]; distances(m, d);
+  const int R = m.lay.rings - 1; int best = 0;
+  for (int s = 1; s < m.lay.sect[R]; s++) if (d[R][s] > d[R][best]) best = s;
+  return best;
+}
+
 // atan2 to within 2.1e-4 rad (measured; worst at 45 degrees) by a polynomial: newlib's atan2f made the
 // full-maze draw (one call a pixel) a 145 ms frame on the S3. That error is 0.02 px at the rim, where a
 // wall's half-width is 0.0114 rad, so it cannot move a wall.
@@ -70,15 +118,16 @@ inline float fastAtan2(float y, float x) {
 // Is the point (px from the centre) inside a wall? The rim is a wall all the way round.
 inline bool wallAt(const Maze& m, float dx, float dy) {
   // No float divides (the S3 has no divide instruction) and no lroundf: this runs once a pixel per full draw.
-  constexpr float INV_RING_W = 1.0f / RING_W, INV_TURN = 1.0f / TURN;
+  constexpr float INV_TURN = 1.0f / TURN;
+  const int RINGS = m.lay.rings; const int* SECT = m.lay.sect;
   float r2 = dx * dx + dy * dy;
   if (r2 > (R_OUT + WALL) * (R_OUT + WALL) || r2 < (R0 - WALL) * (R0 - WALL)) return false;
   if (r2 >= (R_OUT - WALL) * (R_OUT - WALL)) return true;
-  float r = sqrtf(r2), u = (r - R0) * INV_RING_W;   // rings out from the goal
+  float r = sqrtf(r2), u = (r - R0) * m.invRingW;   // rings out from the goal
   float th = fastAtan2(dy, dx); if (th < 0) th += TURN;
   float turn = th * INV_TURN;                        // 0..1 of a turn
   int b = (int)(u + 0.5f);                           // nearest ring boundary: an arc wall? (u > -0.5 here)
-  if (b < RINGS && fabsf(r - (R0 + b * RING_W)) <= WALL) {
+  if (b < RINGS && fabsf(r - (R0 + b * m.ringW)) <= WALL) {
     int s = std::min((int)(turn * SECT[b]), SECT[b] - 1);
     if (m.arc[b][s]) return true;
   }
@@ -90,24 +139,28 @@ inline bool wallAt(const Maze& m, float dx, float dy) {
 
 struct Ball { float x = 0, y = 0, vx = 0, vy = 0; };
 
-// Where a new game's marble starts: the middle of a random cell of the outer ring.
-inline void place(Ball& b, uint32_t r) {
-  float th = ((r % SECT[RINGS - 1]) + 0.5f) * TURN / SECT[RINGS - 1], rad = R_OUT - RING_W * 0.5f;
+// Put the marble at rest in the middle of cell s of the outer ring.
+inline void place(const Maze& m, Ball& b, int s) {
+  const int n = m.lay.sect[m.lay.rings - 1];
+  float th = (s % n + 0.5f) * TURN / n, rad = R_OUT - m.ringW * 0.5f;
   b.x = rad * cosf(th); b.y = rad * sinf(th); b.vx = b.vy = 0;
 }
 
-inline bool solved(const Ball& b) { return b.x * b.x + b.y * b.y < (R0 - BALL_R) * (R0 - BALL_R); }
+inline bool solved(const Maze& m, const Ball& b) {
+  float g = R0 - m.lay.ballR; return b.x * b.x + b.y * b.y < g * g;
+}
 
 // Push the marble out of any wall its edge touches, and take the velocity into the wall out of it:
 // a real impact bounces back 30%, a resting contact (under BOUNCE_V) none, or gravity and the push-out
 // would keep it buzzing against the wall.
 constexpr float BOUNCE_V = 40.0f;
 inline void collide(const Maze& m, Ball& b) {
+  const float br = m.lay.ballR;
   for (int it = 0; it < 6; it++) {
     float nx = 0, ny = 0;
     for (int i = 0; i < 16; i++) {
       float a = i * (TURN / 16), cx = cosf(a), cy = sinf(a);
-      if (wallAt(m, b.x + cx * BALL_R, b.y + cy * BALL_R)) { nx -= cx; ny -= cy; }
+      if (wallAt(m, b.x + cx * br, b.y + cy * br)) { nx -= cx; ny -= cy; }
     }
     float len = sqrtf(nx * nx + ny * ny);
     if (len < 1e-3f) return;
@@ -160,7 +213,8 @@ inline void restore(uint16_t* fb, const Maze& m, int x0, int y0, int x1, int y1)
     for (int x = std::max(x0, 0); x <= std::min(x1, RES - 1); x++) fb[y * RES + x] = mazePixel(m, x, y);
 }
 
-inline void drawBall(uint16_t* fb, const Ball& b) {
+inline void drawBall(uint16_t* fb, const Maze& m, const Ball& b) {
+  const float BALL_R = m.lay.ballR;
   float cx = CX + b.x, cy = CY + b.y;
   for (int y = (int)(cy - BALL_R - 1); y <= (int)(cy + BALL_R + 1); y++)
     for (int x = (int)(cx - BALL_R - 1); x <= (int)(cx + BALL_R + 1); x++) {

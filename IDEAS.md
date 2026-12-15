@@ -13,7 +13,8 @@ boards are in a watch.
 - Level: tilt it. On the flat view, tap to zero; tap again after half a turn on the same spot.
 - Dice: shake it or tap it. From the bench: `{"cmd":"roll"}`.
 - Hourglass: tap to fill; tap a full glass to change its length; turn it over; lay it down to pause.
-- Maze: tilt it; tap for a new maze.
+- Maze: tilt it; tap for a new maze. It grows every 3 solves; `{"cmd":"mazelevel","n":2}` jumps to
+  the largest.
 - Any eye mode: rest a finger and the gaze follows; hold it 1.2 s to pet; 2.5 s calms a scared or
   annoyed eye.
 - Previews without a board: the GIFs in `tmp/ideas-gifs/`, and the stills in the notes store under
@@ -131,9 +132,20 @@ To check on hardware: the render cost while it runs, and the feel of turning it 
 ### 5. Maze (id 59)
 Tilt the unit to roll a marble through a round labyrinth to the centre, where a small eye watches it
 come (`maze.h`, `test/test_maze`).
-- Each maze is carved fresh by a randomized depth-first search over 5 rings of 6 to 24 cells. The
-  tests check 199 seeds: every maze has exactly one path between any two cells and one gap into the
-  goal.
+- Each maze is carved fresh by a randomized depth-first search over rings of 6 to 24 cells. The
+  tests check 199 seeds per size: every maze has exactly one path between any two cells and one gap
+  into the goal.
+- It grows as you solve: 5 rings (78 cells), then 6 (102) after 3 solves, then 7 (126, with an r4
+  marble in place of r5) after 6. Seven is the cap: every gap leaves the marble at least 3 px, and an
+  8th ring would leave 1.4 px even with the smaller marble. The count is RAM only, so a power-off
+  starts again at 5 rings. A tap's new maze does not count. The solve screen says "bigger maze next"
+  when the next one grows.
+- The marble starts in the outer cell farthest from the goal along the maze, not a random one. That
+  makes the way home 1.8x as long on average (5 rings: 22 to 40 cells, 1000 seeds).
+- A steered marble (the GIF preview's BFS steering, at most 0.45 g) solved 200 of 200 seeds at each
+  size, in 36, 44 and 55 s on average. It solved none with a marble too big for the gaps, and all with
+  only 1.1 px of slack, so the physics does not set the cap. The 3 px rule is a guess at what a hand
+  can do.
 - The marble rolls on gravity, with friction and a top speed, in substeps of 1/240 s. Each substep
   moves it under a wall's thickness, so it cannot pass through one. Hitting a wall bounces it back
   30%; resting against one does not, so it lies still instead of buzzing.
@@ -145,7 +157,8 @@ come (`maze.h`, `test/test_maze`).
 
 Limits: no sound or haptics at the goal; the full draw is still a two-frame hitch.
 
-To check on hardware: the feel. Is 700 px/s^2 per g too fast or too slow on the real panel?
+To check on hardware: the feel. Is 700 px/s^2 per g too fast or too slow on the real panel? And is
+7 rings, with 3 px of slack, playable by hand or only by the solver?
 
 ## Proposed, not built
 

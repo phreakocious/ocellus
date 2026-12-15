@@ -197,6 +197,7 @@ static const int SLIDE_FADE_STEPS = 8;
 void triggerRareEvent(int which);   // defined after the EyeEvent enum; bench trigger below
 void benchEyeMood(const std::string& line);   // {"cmd":"eyemood"} / {"cmd":"jostle"}: defined after gTemper
 void benchJostle(const std::string& line);
+void benchMazeLevel(const std::string& line);   // {"cmd":"mazelevel","n":N}: defined with renderMaze
 
 // --- Animation carousel (spec 2026-08-01) -------------------------------------------------
 // Waveshare-only: it is the only board with a touch panel. The S3-Zero's encoder already does
@@ -235,6 +236,7 @@ void pollConfigSerial() {
       }
       if (g_rxbuf.find("\"cmd\":\"eyemood\"") != std::string::npos) { benchEyeMood(g_rxbuf); g_rxbuf.clear(); continue; }   // {"cmd":"eyemood","m":"shy"}
       if (g_rxbuf.find("\"cmd\":\"jostle\"") != std::string::npos) { benchJostle(g_rxbuf); g_rxbuf.clear(); continue; }    // {"cmd":"jostle","kind":"shake|poke"}
+      if (g_rxbuf.find("\"cmd\":\"mazelevel\"") != std::string::npos) { benchMazeLevel(g_rxbuf); g_rxbuf.clear(); continue; }
       if (g_rxbuf.find("\"cmd\":\"roll\"") != std::string::npos) { gDiceRollReq = true; Serial.println("{\"type\":\"roll\"}"); g_rxbuf.clear(); continue; }   // {"cmd":"roll"}: bench roll for Dice (id 57); other modes ignore it
       if (g_rxbuf.find("\"cmd\":\"bat\"") != std::string::npos) {   // {"cmd":"bat"} -> battery millivolts; closing quote keeps it from matching inside "cmd":"batsim"/"batlog"
         Serial.printf("{\"type\":\"bat\",\"mv\":%d,\"ema\":%d,\"prev\":%d,\"usb\":%s,\"chg\":%s}\n",
@@ -4840,16 +4842,28 @@ void renderHourglass(uint32_t now) {
 // A round labyrinth, logic and drawing in maze.h. The maze stays in the framebuffer: it is drawn whole
 // on a new game or when gStaticDirty says something else drew over it, and each frame after that only
 // repaints the marble's old box, the marble and the centre eye. A marble at rest holds the frame.
-// Solving shows the time for 3 s, then deals a new maze; a tap deals one at once.
+// Solving shows the time for 3 s, then deals a new maze; a tap deals one at once. Every 3 solves the maze
+// grows (maze::levelFor), up to 7 rings. The marble starts in the outer cell farthest from the goal.
 static maze::Maze gMaze;
 static maze::Ball gBall;
 static bool gMazeReady = false;
 static uint32_t gMazeLastMs = 0, gMazeSolvedMs = 0;
+static uint32_t gMazeSolves = 0;                   // RAM only: a power-off starts again at the smallest maze
 static float gMazePlayS = 0;                       // seconds on screen in this game: time in other modes does not count
 static float gBallDrawnX = 1e9f, gBallDrawnY = 1e9f;
 static void mazeNew() {
-  maze::generate(gMaze, esp_random()); maze::place(gBall, esp_random());
+  maze::generate(gMaze, esp_random(), maze::LAYOUTS[maze::levelFor(gMazeSolves)]);
+  maze::place(gMaze, gBall, maze::farthestStart(gMaze));
   gMazePlayS = 0; gMazeSolvedMs = 0; gStaticDirty = true;
+}
+// {"cmd":"mazelevel","n":N}: bench jump to maze size N (0 = smallest), dealt at once if Maze is showing.
+void benchMazeLevel(const std::string& line) {
+  size_t at = line.find("\"n\":");
+  int n = at == std::string::npos ? 0 : atoi(line.c_str() + at + 4);
+  n = n < 0 ? 0 : n >= maze::LEVELS ? maze::LEVELS - 1 : n;
+  gMazeSolves = (uint32_t)n * maze::SOLVES_PER_LEVEL;
+  if (currentAnimId == MAZE_ID) gMazeNewReq = true; else gMazeReady = false;   // else: dealt on the next entry
+  Serial.printf("{\"type\":\"mazelevel\",\"n\":%d}\n", n);
 }
 static void mazeOnEnter() { gMazeLastMs = 0; gMazeNewReq = false; if (!gMazeReady) { mazeNew(); gMazeReady = true; } }
 void renderMaze(uint32_t now) {
@@ -4864,7 +4878,7 @@ void renderMaze(uint32_t now) {
   if (!gMazeSolvedMs) {
     gMazePlayS += dt;
     maze::step(gMaze, gBall, gx, gy, dt);
-    if (maze::solved(gBall)) { gMazeSolvedMs = now; justSolved = true; }
+    if (maze::solved(gMaze, gBall)) { gMazeSolvedMs = now; justSolved = true; gMazeSolves++; }   // a tap's new maze never counts
   }
   if (gStaticDirty) {
     gStaticDirty = false;
@@ -4873,16 +4887,17 @@ void renderMaze(uint32_t now) {
     gFbUnchanged = true;                           // the marble has not moved: hold the frame
     return;
   } else {
-    int bx = maze::CX + (int)gBallDrawnX, by = maze::CY + (int)gBallDrawnY, r = (int)maze::BALL_R + 2;
+    int bx = maze::CX + (int)gBallDrawnX, by = maze::CY + (int)gBallDrawnY, r = (int)gMaze.lay.ballR + 2;
     maze::restore(fb, gMaze, bx - r, by - r, bx + r + 1, by + r + 1);
   }
-  maze::drawBall(fb, gBall);
+  maze::drawBall(fb, gMaze, gBall);
   maze::drawEye(fb, gBall);
   gBallDrawnX = gBall.x; gBallDrawnY = gBall.y;
   if (gMazeSolvedMs) {
     uint32_t s = (uint32_t)gMazePlayS;
     char buf[24]; snprintf(buf, sizeof buf, "solved %u:%02u", (unsigned)(s / 60), (unsigned)(s % 60));
     maze::label(fb, maze::CY + 30, buf);
+    if (maze::LAYOUTS[maze::levelFor(gMazeSolves)].rings > gMaze.lay.rings) maze::label(fb, maze::CY + 50, "bigger maze next");
   }
 }
 
