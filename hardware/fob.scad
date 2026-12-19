@@ -115,7 +115,7 @@ pry_y        = 16.5;    // +Y, past the bay, under the pad the board rests on
    cap at (8.2, 13.8) and not further out or lower: the pocket-oval inset
    assert below binds on the pocket's diagonal, and the foot circle must clear
    the BAY VOLUME (y 10.4) -- any cavity wall inside the bay band crosses the
-   coincident bay-top/plate-top plane at z=8.5 and CGAL emits non-manifold
+   coincident bay-top/plate-top plane at z=9.5 and CGAL emits non-manifold
    membrane faces there (found the hard way; assert 2 pins it). Inboard is
    bounded by the pry hole. */
 sw_x         = 11.5;    // switch centre
@@ -212,7 +212,7 @@ rib_z1     = pocket_z + 8.0;   // ~16 -- the seat below AND bezel.py's z=17.8 re
                                // reveal and fail the uniform-bezel check)
 
 /* ---- slider derived ---- */
-floor_z    = pocket_z + plate_h;                 // 8.5 -- pad plane / recess floor
+floor_z    = pocket_z + plate_h;                 // 9.5 -- pad plane / recess floor
 btn_len    = norm([sw_x - cap_x, sw_y - cap_y]);
 btn_dir    = [(sw_x - cap_x) / btn_len, (sw_y - cap_y) / btn_len];
 // the slab stops where its slot edge lands 0.1 above the bay wall; the nub
@@ -274,10 +274,10 @@ assert(max([for (p = btn_extreme)
        "slider cavity breaks out of the pocket oval (or eats the pad ring) -- pull cap_x/cap_y inboard");
 // 2. the cavity must clear the BAY VOLUME entirely -- not merely the cell. A
 //    cavity wall inside the bay band crosses the coincident bay-top/plate-top
-//    plane at z=8.5 and CGAL emits non-manifold membrane faces there. The
+//    plane at z=9.5 and CGAL emits non-manifold membrane faces there. The
 //    0.05 keeps the comparison off exact float equality.
 assert(cap_y - foot_d/2 - slide_clear >= bay[1]/2 + 0.05,
-       "slider cavity enters the bay -- raise cap_y (non-manifold pinch at z=8.5)");
+       "slider cavity enters the bay -- raise cap_y (non-manifold pinch at z=9.5)");
 // 4. captive engagement and boss ring gap
 assert((foot_d - open_d)/2 >= 0.5 && (open_d - boss_d)/2 >= 0.1,
        "foot/opening/boss stack-up broken -- the slider falls out or jams");
@@ -388,7 +388,7 @@ module btn_ledge_plan(g)    // the contact arm: slab end tapering to the O2.2 pa
 // so the shaft is open the whole way and the slider can descend into it. The
 // ledge/nub plan is NOT cut: above the pad plane the switch recess is native
 // void, and cutting it full-depth is what put cavity walls inside the bay band
-// (non-manifold membranes at the coincident z=8.5 plane).
+// (non-manifold membranes at the coincident z=9.5 plane).
 //
 // The slot and foot edges land at y 10.5 -- 0.1mm from the bay wall at 10.4.
 // That sliver is BELOW one nozzle width: slicers will either cull it (small
